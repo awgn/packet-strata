@@ -51,6 +51,8 @@ pub(crate) enum TunnelType {
     L2tpv2,
     /// L2TPv3 tunnel (detected from IP protocol 115)
     L2tpv3,
+    /// EtherIP tunnel (detected from IP protocol 97)
+    EtherIp,
     /// NVGRE tunnel (detected from GRE with TEB protocol and key)
     Nvgre,
     /// PBB tunnel (detected from EtherType 0x88E7 I-Tag or 0x88A8 B-Tag)

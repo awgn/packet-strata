@@ -37,6 +37,7 @@
 //! |----------|--------|-------------|
 //! | [L2TPv2](l2tp) | `l2tp` | Layer 2 Tunneling Protocol v2 (RFC 2661) - UDP port 1701 |
 //! | [L2TPv3](l2tp) | `l2tp` | Layer 2 Tunneling Protocol v3 (RFC 3931) - IP protocol 115 |
+//! | [EtherIP](etherip) | `etherip` | Ethernet frames in IP datagrams (RFC 3378) - IP protocol 97 |
 //! | [PPTP](pptp) | `pptp` | Point-to-Point Tunneling Protocol (RFC 2637) - Enhanced GRE version 1 |
 //! | [Teredo](teredo) | `teredo` | IPv6 over UDP/IPv4 tunneling (RFC 4380) - UDP port 3544 |
 //!
@@ -91,6 +92,7 @@
 //! | 4 (IP-ENCAP) | IPIP (IPv4-in-IPv4) or IP4in6 (IPv4-in-IPv6) |
 //! | 41 (IPv6) | SIT (IPv6-in-IPv4) or IP6Tnl (IPv6-in-IPv6) |
 //! | 47 (GRE) | GRE, NVGRE, or PPTP (based on GRE header flags) |
+//! | 97 (ETHERIP) | EtherIP |
 //! | 115 (L2TP) | L2TPv3 |
 //!
 //! ## By EtherType
@@ -100,6 +102,7 @@
 //! | 0x8847/0x8848 | MPLS |
 //! | 0x88E7/0x88A8 | PBB |
 
+pub mod etherip;
 pub mod geneve;
 pub mod gre;
 pub mod gtpv1;

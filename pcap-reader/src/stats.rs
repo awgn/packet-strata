@@ -65,6 +65,7 @@ pub struct LocalStats {
     pub gtpv2: u64,
     pub l2tpv2: u64,
     pub l2tpv3: u64,
+    pub etherip: u64,
     pub pbb: u64,
     pub stt: u64,
     pub pptp: u64,
@@ -135,6 +136,7 @@ impl LocalStats {
         flush_counter!(gtpv2);
         flush_counter!(l2tpv2);
         flush_counter!(l2tpv3);
+        flush_counter!(etherip);
         flush_counter!(pbb);
         flush_counter!(stt);
         flush_counter!(pptp);
@@ -206,6 +208,7 @@ pub struct Stats {
     pub gtpv2: AtomicU64,
     pub l2tpv2: AtomicU64,
     pub l2tpv3: AtomicU64,
+    pub etherip: AtomicU64,
     pub pbb: AtomicU64,
     pub stt: AtomicU64,
     pub pptp: AtomicU64,
@@ -256,6 +259,7 @@ impl Stats {
             + self.get(&self.gtpv2)
             + self.get(&self.l2tpv2)
             + self.get(&self.l2tpv3)
+            + self.get(&self.etherip)
             + self.get(&self.pbb)
             + self.get(&self.stt)
             + self.get(&self.pptp)
@@ -370,6 +374,9 @@ impl Display for Stats {
             }
             if self.get(&self.l2tpv3) > 0 {
                 writeln!(f, "  L2TPv3: {}", self.get(&self.l2tpv3))?;
+            }
+            if self.get(&self.etherip) > 0 {
+                writeln!(f, "  EtherIP: {}", self.get(&self.etherip))?;
             }
             if self.get(&self.pbb) > 0 {
                 writeln!(f, "  PBB: {}", self.get(&self.pbb))?;

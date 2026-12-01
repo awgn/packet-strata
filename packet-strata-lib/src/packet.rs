@@ -23,6 +23,7 @@ use crate::packet::{
     sll::{SllHeader, Sllv2Header},
     tcp::TcpHeader,
     tunnel::{
+        etherip::{is_etherip_header, EtherIpHeader},
         geneve::GeneveHeader,
         gre::GreHeader,
         gtpv1::Gtpv1Header,
@@ -394,6 +395,16 @@ impl<'a> Packet<'a> {
                     Some(net),
                     None,
                     NextLayer::Tunnel(TunnelType::L2tpv3),
+                    remaining,
+                    mode,
+                );
+            }
+            if ip_proto == IpProto::ETHERIP && is_etherip_header(remaining) {
+                return Self::from_bytes_tunnel(
+                    link,
+                    Some(net),
+                    None,
+                    NextLayer::Tunnel(TunnelType::EtherIp),
                     remaining,
                     mode,
                 );
@@ -901,6 +912,21 @@ impl<'a> Packet<'a> {
                     buf,
                 ))
             }
+            IpProto::ETHERIP => {
+                // In Outermost mode, treat EtherIP as end of parsing
+                if mode == ParseMode::Outermost {
+                    return Ok(TransportResult::Done(buf));
+                }
+                // EtherIP (protocol 97): an Ethernet frame follows a 2-byte header.
+                // Any other header value is left as payload of the outer IP layer.
+                if !is_etherip_header(buf) {
+                    return Ok(TransportResult::Done(buf));
+                }
+                Ok(TransportResult::Tunnel(
+                    NextLayer::Tunnel(TunnelType::EtherIp),
+                    buf,
+                ))
+            }
             IpProto::IPV6_NONXT => {
                 // No next header - we're done
                 Ok(TransportResult::Done(buf))
@@ -1014,6 +1040,15 @@ impl<'a> Packet<'a> {
                     NextLayer::Done
                 };
                 Ok((TunnelLayer::L2tpv3(l2tpv3), next, rest))
+            }
+            TunnelType::EtherIp => {
+                let (etherip, rest) = EtherIpHeader::from_bytes(buf)?;
+                let next = if rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    NextLayer::Link(LinkType::Ethernet)
+                };
+                Ok((TunnelLayer::EtherIp(etherip), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

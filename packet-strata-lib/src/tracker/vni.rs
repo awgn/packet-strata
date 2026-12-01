@@ -190,6 +190,12 @@ pub enum VniLayer {
     ///
     /// Layer 2 access tunnel. Contains 16-bit Session ID.
     Pppoe { session_id: u16 },
+
+    /// Ethernet within IP (RFC 3378) - IP protocol 97
+    ///
+    /// Point-to-point Ethernet tunnel with no identifier of its own. Contains only
+    /// the tunnel endpoints, sorted so that both directions map to the same layer.
+    EtherIp { endpoints: [IpAddr; 2] },
 }
 
 impl fmt::Display for VniLayer {
@@ -311,6 +317,9 @@ impl fmt::Display for VniLayer {
             Self::Pppoe { session_id } => {
                 write!(f, "pppoe(sid:0x{:04x})", session_id)
             }
+            Self::EtherIp { endpoints } => {
+                write!(f, "etherip({}↔{})", endpoints[0], endpoints[1])
+            }
         }
     }
 }
@@ -423,6 +432,12 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                 // PPP framing has no session/tunnel identifier of its own
                 Err(())
             }
+            TunnelLayer::EtherIp(_) => endpoints.ok_or(()).map(|mut endpoints| {
+                // No identifier in the header: sort the endpoints so that both
+                // directions of the tunnel produce the same layer
+                endpoints.sort();
+                VniLayer::EtherIp { endpoints }
+            }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel
                 match ipip.outer_header() {

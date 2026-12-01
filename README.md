@@ -116,6 +116,7 @@ Or after building:
 - STT
 - PPTP
 - IP-in-IP (IPIP, SIT, IP4in6, IP6Tnl)
+- EtherIP (RFC 3378, IP protocol 97)
 
 ## License
 
