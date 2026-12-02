@@ -67,7 +67,9 @@ pub const ETHERIP_HEADER_REVERSED: u16 = 0x0300;
 
 /// EtherIP header as defined in RFC 3378 (2 bytes)
 #[repr(C, packed)]
-#[derive(FromBytes, IntoBytes, Unaligned, Debug, Clone, Copy, KnownLayout, Immutable)]
+#[derive(
+    FromBytes, IntoBytes, Unaligned, Debug, Clone, Copy, KnownLayout, Immutable, PartialEq, Eq, Hash,
+)]
 pub struct EtherIpHeader {
     version_reserved: U16<BigEndian>,
 }
@@ -98,10 +100,20 @@ impl EtherIpHeader {
         }
     }
 
-    /// Returns the 12-bit RESERVED field as defined by RFC 3378
+    /// Returns the 12-bit RESERVED field
+    ///
+    /// For the RFC 3378 layout (`[VERSION:4 | RESERVED:12]`) these are bits 4..15
+    /// (`raw & 0x0FFF`). For the reversed pre-RFC layout (`[RES:4 | VERSION:4 | PAD:8]`)
+    /// the version occupies bits 4..7, so the 12 reserved/padding bits are bits 0..3
+    /// and 8..15 (`((raw >> 4) & 0x0F00) | (raw & 0x00FF)`), reporting `0` for `0x0300`.
     #[inline]
     pub fn reserved(&self) -> u16 {
-        self.raw() & 0x0FFF
+        let raw = self.raw();
+        if self.is_reversed() {
+            ((raw >> 4) & 0x0F00) | (raw & 0x00FF)
+        } else {
+            raw & 0x0FFF
+        }
     }
 
     /// Returns true if the header is the conformant (`0x3000`) or the reversed (`0x0300`) form
@@ -192,8 +204,19 @@ mod tests {
         let (header, payload) = EtherIpHeader::from_bytes(&packet).unwrap();
         assert_eq!(header.raw(), 0x0300);
         assert_eq!(header.version(), 3);
+        assert_eq!(header.reserved(), 0);
         assert!(header.is_reversed());
         assert_eq!(payload, &[0xAA]);
+    }
+
+    #[test]
+    fn test_etherip_reserved_bitmask_endianness() {
+        let raw_bytes = [0x3A, 0xBC];
+        let header = EtherIpHeader::ref_from_bytes(&raw_bytes).unwrap();
+        assert_eq!(header.raw(), 0x3ABC);
+        assert_eq!(header.version(), 3);
+        assert_eq!(header.reserved(), 0x0ABC);
+        assert!(!header.is_reversed());
     }
 
     #[test]

@@ -43,6 +43,7 @@
 //! - GTPv2-C (GTPv2 Control Plane, UDP port 2123)
 //! - L2TPv2 (Layer 2 Tunneling Protocol v2, UDP port 1701)
 //! - L2TPv3 (Layer 2 Tunneling Protocol v3, IP protocol 115)
+//! - EtherIP (Ethernet-within-IP, IP protocol 97)
 //! - PBB (Provider Backbone Bridge, EtherType 0x88E7/0x88A8)
 //! - STT (Stateless Transport Tunneling, TCP port 7471)
 //! - PPTP (Point-to-Point Tunneling Protocol, Enhanced GRE version 1)

@@ -1338,6 +1338,9 @@ mod tests {
                 call_id: 1234,
                 endpoints: endpoints_v4,
             },
+            VniLayer::EtherIp {
+                endpoints: endpoints_v4,
+            },
         ];
 
         // Each should get a unique ID

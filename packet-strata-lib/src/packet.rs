@@ -1194,7 +1194,7 @@ impl<'a> Packet<'a> {
     /// using the exact same [`LinkType`] and [`ParseMode`] semantics as [`Packet::from_bytes`].
     ///
     /// Guarantees steering consistency across all supported link layers, VLAN tags, IPv6
-    /// extension headers, and tunnels (VXLAN, Geneve, GRE, MPLS, GTP, Teredo, L2TP, PPPoE, IPIP).
+    /// extension headers, and tunnels (VXLAN, Geneve, GRE, MPLS, GTP, Teredo, L2TP, EtherIP, PPPoE, IPIP).
     /// Also handles snaplen-truncated packets where the L4 header is shorter than a full TCP/UDP
     /// header but still contains the 4-byte port pair.
     #[inline(always)]

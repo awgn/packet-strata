@@ -60,6 +60,7 @@ fn test_etherip_rfc_innermost() {
     match tunnel.tunnel() {
         TunnelLayer::EtherIp(etherip) => {
             assert_eq!(etherip.version(), 3);
+            assert_eq!(etherip.reserved(), 0);
             assert!(!etherip.is_reversed());
         }
         other => panic!("Expected EtherIP tunnel, got {:?}", other),
@@ -94,6 +95,7 @@ fn test_etherip_reversed_innermost() {
     match packet.tunnels()[0].tunnel() {
         TunnelLayer::EtherIp(etherip) => {
             assert_eq!(etherip.version(), 3);
+            assert_eq!(etherip.reserved(), 0);
             assert!(etherip.is_reversed());
         }
         other => panic!("Expected EtherIP tunnel, got {:?}", other),
@@ -224,5 +226,103 @@ fn test_etherip_inner_ether_type() {
     match packet.link() {
         LinkLayer::Ethernet(eth) => assert_eq!(eth.inner_type(), EtherProto::IPV4),
         other => panic!("Expected inner Ethernet link layer, got {:?}", other),
+    }
+}
+
+#[test]
+fn test_etherip_over_ipv6_and_ext_headers() {
+    let inner_frame = &ETHERIP_RFC_PKT[36..]; // 98-byte Ethernet + IPv4 + ICMP frame
+    let src_v6: Ipv6Addr = "2001:db8::1".parse().unwrap();
+    let dst_v6: Ipv6Addr = "2001:db8::2".parse().unwrap();
+
+    let build_v6_etherip =
+        |src: Ipv6Addr, dst: Ipv6Addr, with_hop_by_hop: bool, etherip_hdr: u16| {
+            let mut pkt = Vec::new();
+            // Outer Ethernet header (14 bytes)
+            pkt.extend_from_slice(&[
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0x86, 0xdd,
+            ]);
+            // Outer IPv6 header (40 bytes)
+            let ext_len = if with_hop_by_hop { 8 } else { 0 };
+            let payload_len = (ext_len + 2 + inner_frame.len()) as u16;
+            let next_hdr = if with_hop_by_hop { 0u8 } else { 97u8 };
+            pkt.extend_from_slice(&[0x60, 0x00, 0x00, 0x00]);
+            pkt.extend_from_slice(&payload_len.to_be_bytes());
+            pkt.push(next_hdr);
+            pkt.push(64);
+            pkt.extend_from_slice(&src.octets());
+            pkt.extend_from_slice(&dst.octets());
+            if with_hop_by_hop {
+                // Hop-by-Hop Options (8 bytes) -> Next Header = 97 (EtherIP)
+                pkt.extend_from_slice(&[97, 0, 0, 0, 0, 0, 0, 0]);
+            }
+            pkt.extend_from_slice(&etherip_hdr.to_be_bytes());
+            pkt.extend_from_slice(inner_frame);
+            pkt
+        };
+
+    for (with_ext, hdr, is_rev) in [(false, 0x3000u16, false), (true, 0x0300u16, true)] {
+        let raw = build_v6_etherip(src_v6, dst_v6, with_ext, hdr);
+
+        // Innermost parsing
+        let packet = Packet::from_bytes(&raw, LinkType::Ethernet, ParseMode::Innermost)
+            .expect("Failed to parse IPv6 EtherIP packet");
+        assert_eq!(packet.tunnels().len(), 1);
+        match packet.tunnels()[0].outer() {
+            Some(NetworkLayer::Ipv6(ipv6)) => {
+                assert_eq!(ipv6.src_ip(), src_v6);
+                assert_eq!(ipv6.dst_ip(), dst_v6);
+            }
+            other => panic!("Expected outer IPv6, got {:?}", other),
+        }
+        match packet.tunnels()[0].tunnel() {
+            TunnelLayer::EtherIp(etherip) => {
+                assert_eq!(etherip.version(), 3);
+                assert_eq!(etherip.reserved(), 0);
+                assert_eq!(etherip.is_reversed(), is_rev);
+            }
+            other => panic!("Expected EtherIP tunnel, got {:?}", other),
+        }
+        match packet.network() {
+            Some(NetworkLayer::Ipv4(ipv4)) => {
+                assert_eq!(ipv4.src_ip(), Ipv4Addr::new(172, 17, 219, 5));
+                assert_eq!(ipv4.dst_ip(), Ipv4Addr::new(172, 17, 219, 6));
+            }
+            other => panic!("Expected inner IPv4, got {:?}", other),
+        }
+        assert!(matches!(packet.transport(), Some(TransportLayer::Icmp(_))));
+
+        // Outermost parsing stops at outer IPv6
+        let outer_only = Packet::from_bytes(&raw, LinkType::Ethernet, ParseMode::Outermost)
+            .expect("Failed to parse outermost IPv6 EtherIP packet");
+        assert!(outer_only.tunnels().is_empty());
+        assert!(matches!(outer_only.network(), Some(NetworkLayer::Ipv6(_))));
+        assert_eq!(outer_only.data().len(), 2 + inner_frame.len());
+        assert_eq!(
+            outer_only.data().first_chunk::<2>(),
+            Some(&hdr.to_be_bytes())
+        );
+
+        // PacketIter yields full stack
+        let names: Vec<&str> = PacketIter::new(&raw, LinkType::Ethernet)
+            .map(|h| h.expect("header must parse").name())
+            .collect();
+        assert_eq!(
+            names,
+            ["Ethernet", "IPv6", "EtherIP", "Ethernet", "IPv4", "ICMP"]
+        );
+    }
+
+    // VNI layer with IPv6 endpoints is direction-independent
+    let fwd_raw = build_v6_etherip(src_v6, dst_v6, false, 0x3000);
+    let rev_raw = build_v6_etherip(dst_v6, src_v6, true, 0x3000);
+    let fwd = Packet::from_bytes(&fwd_raw, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+    let rev = Packet::from_bytes(&rev_raw, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+    let expected_vni = VniLayer::EtherIp {
+        endpoints: [IpAddr::V6(src_v6), IpAddr::V6(dst_v6)],
+    };
+    for pkt in [&fwd, &rev] {
+        let stack = SmallVec::<[VniLayer; 4]>::try_from(pkt).unwrap();
+        assert_eq!(stack.as_slice(), std::slice::from_ref(&expected_vni));
     }
 }
