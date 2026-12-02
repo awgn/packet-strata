@@ -126,6 +126,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::sctp::SctpHeader;
 use super::sll::{SllHeader, Sllv2Header};
 use super::tcp::TcpHeader;
+use super::tunnel::etherip::{is_etherip_header, EtherIpHeader};
 use super::tunnel::geneve::GeneveHeader;
 use super::tunnel::gre::GreHeader;
 use super::tunnel::gtpv1::Gtpv1Header;
@@ -714,6 +715,10 @@ impl<'a> PacketIter<'a> {
                 // L2TPv3 over IP (protocol 115)
                 self.parse_tunnel(TunnelType::L2tpv3)
             }
+            IpProto::ETHERIP if is_etherip_header(self.remaining) => {
+                // EtherIP (protocol 97); other header values fall through to Unknown
+                self.parse_tunnel(TunnelType::EtherIp)
+            }
             IpProto::IPV6_NONXT => {
                 // No next header - we're done
                 self.next_layer = NextLayer::Done;
@@ -907,6 +912,22 @@ impl<'a> PacketIter<'a> {
                     }
                 }
             }
+            TunnelType::EtherIp => match EtherIpHeader::from_bytes(self.remaining) {
+                Ok((etherip, rest)) => {
+                    self.remaining = rest;
+                    // EtherIP always encapsulates an Ethernet frame
+                    self.next_layer = if rest.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        NextLayer::Link(LinkType::Ethernet)
+                    };
+                    Some(Ok(Header::EtherIp(etherip)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
             TunnelType::Nvgre => match NvgreHeader::from_bytes(self.remaining) {
                 Ok((nvgre, rest)) => {
                     self.remaining = rest;
