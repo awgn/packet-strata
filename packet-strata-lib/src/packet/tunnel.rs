@@ -36,7 +36,7 @@
 //! | Protocol | Module | Description |
 //! |----------|--------|-------------|
 //! | [GRE](gre) | `gre` | Generic Routing Encapsulation (RFC 2784, RFC 2890, RFC 8086) - IP proto 47 / UDP 4754 |
-//! | [MPLS](mpls) | `mpls` | Multiprotocol Label Switching (RFC 3032, RFC 4385 EoMPLS, RFC 7510 UDP 6635) |
+//! | [MPLS](mpls) | `mpls` | Multiprotocol Label Switching (RFC 3032, Explicit-NULL, RFC 5586 ACH, RFC 4385 EoMPLS, RFC 4023/7510) |
 //! | [PBB](pbb) | `pbb` | Provider Backbone Bridge / MAC-in-MAC (IEEE 802.1ah) - EtherType 0x88E7/0x88A8 |
 //!
 //! ## Mobile and Carrier Tunnels
@@ -53,6 +53,8 @@
 //! |----------|--------|-------------|
 //! | [L2TPv2](l2tp) | `l2tp` | Layer 2 Tunneling Protocol v2 (RFC 2661) - UDP port 1701 |
 //! | [L2TPv3](l2tp) | `l2tp` | Layer 2 Tunneling Protocol v3 (RFC 3931) - IP protocol 115 |
+//! | [PPPoE](pppoe) | `pppoe` | PPP over Ethernet Discovery & Session (RFC 2516) - EtherTypes 0x8863 / 0x8864 |
+//! | [PPP](ppp) | `ppp` | Point-to-Point Protocol (RFC 1661) - EtherType 0x880B / L2TP / PPTP / PPPoE |
 //! | [EtherIP](etherip) | `etherip` | Ethernet frames in IP datagrams (RFC 3378) - IP protocol 97 |
 //! | [PPTP](pptp) | `pptp` | Point-to-Point Tunneling Protocol (RFC 2637) - Enhanced GRE version 1 |
 //! | [Teredo](teredo) | `teredo` | IPv6 over UDP/IPv4 tunneling (RFC 4380) - UDP port 3544 |
@@ -120,6 +122,7 @@
 //! | 47 (GRE) | GRE, NVGRE, PPTP, Cisco ERSPAN I/II/III, Aruba WLAN GRE |
 //! | 97 (ETHERIP) | EtherIP (RFC 3378) |
 //! | 115 (L2TP) | L2TPv3 |
+//! | 137 (MPLS-in-IP) | MPLS-in-IP (RFC 4023) |
 //! | 143 (ETHERNET) | SRv6 Reduced SRH / RFC 8986 Ethernet |
 //!
 //! ## By EtherType / GRE Protocol Type

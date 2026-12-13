@@ -59,6 +59,28 @@ Add to your `Cargo.toml`:
 packet-strata = "0.7.0"
 ```
 
+Zero-copy innermost packet parsing (with automatic detunneling) and layer-by-layer header iteration:
+
+```rust
+use packet_strata::packet::iter::{LinkType, PacketIter};
+use packet_strata::packet::{Packet, ParseMode};
+use packet_strata::tracker::vni::VniLayer;
+use smallvec::SmallVec;
+
+// Parse outer + tunnel + inner headers in one pass (zero-copy)
+let pkt = Packet::from_bytes(raw_bytes, LinkType::Ethernet, ParseMode::Innermost)?;
+println!("Tunnel layers: {}", pkt.tunnels().len());
+println!("Inner L3: {:?}, Inner L4: {:?}", pkt.network(), pkt.transport());
+
+// Extract virtual network segmentation stack (VLAN, VXLAN, Geneve, MPLS, ERSPAN, GTP-U, SRv6, ...)
+let vni_stack = SmallVec::<[VniLayer; 4]>::try_from(&pkt)?;
+
+// Or stream every header from outermost to innermost
+for hdr in PacketIter::new(raw_bytes, LinkType::Ethernet) {
+    println!("{}", hdr?);
+}
+```
+
 **Note**: When adding `packet-strata` as a dependency, only the library will be built. The `pcap-reader` binary is excluded from default builds and won't be compiled unless explicitly requested with `cargo build --workspace` or `cargo build -p pcap-reader`.
 
 ### Using the PCAP Reader
@@ -73,8 +95,8 @@ cargo run -p pcap-reader -- -p path/to/file.pcap --stats
 # Dump packet contents
 cargo run -p pcap-reader -- -p path/to/file.pcap --dump-packet
 
-# Use full packet parsing (instead of iterator mode)
-cargo run -p pcap-reader -- -p path/to/file.pcap --full-parse
+# Use full packet parsing (instead of iterator mode) with flow & VNI/tunnel tracking
+cargo run -p pcap-reader -- -p path/to/file.pcap --full-parse --flow-tracker --stats
 ```
 
 Or after building:
@@ -116,7 +138,7 @@ Or after building:
 - CAPWAP Data (RFC 5415/5416 `UDP 5247` — IEEE 802.3 Ethernet & IEEE 802.11 Data + LLC/SNAP)
 - Aruba WLAN GRE (`GRE 0x8200..0x8370` IEEE 802.11 + LLC/SNAP & `GRE 0x9000` bridged Ethernet)
 - GTPv1-U / GTPv1-C (`UDP 2152`/`2123`, incl. 5G NR Extension Headers & `0x85` PDU Session Container QFI) and GTPv2-C (`UDP 2123`)
-- MPLS & MPLS-in-UDP (RFC 7510 `UDP 6635`)
+- MPLS, MPLS-in-IP (RFC 4023 `IP proto 137`), & MPLS-in-UDP (RFC 7510 `UDP 6635`)
 - SRv6 (RFC 8754 Segment Routing Header Type 4 & RFC 8986 `IpProto 143` L2/L3VPN, incl. Reduced SRH)
 - NSH (Network Service Header RFC 8300 `EtherType 0x894F` / VXLAN-GPE / Geneve, MD Type 1 & 2)
 - LISP Data Plane (RFC 6830 `UDP 4341`, with 24-bit Instance ID)

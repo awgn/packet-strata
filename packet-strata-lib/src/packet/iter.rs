@@ -13,7 +13,7 @@
 //! # Supported Protocols
 //!
 //! ## Link Layer
-//! - Ethernet II (with VLAN 802.1Q support)
+//! - Ethernet II & IEEE 802.3 (with 802.1Q, 802.1ad QinQ, legacy QinQ `0x9100`..`0x9300`, up to 3+ stacked VLANs)
 //! - Linux cooked capture (SLL, SLLv2)
 //! - BSD Null/Loopback (LINKTYPE_NULL)
 //! - Raw IPv4 (LINKTYPE_RAW with IPv4)
@@ -21,8 +21,8 @@
 //!
 //! ## Network Layer
 //! - IPv4 (with options parsing)
-//! - IPv6 (with extension headers: Hop-by-Hop, Routing, Fragment, Destination, AH, ESP)
-//! - ARP (Address Resolution Protocol)
+//! - IPv6 (with extension headers: Hop-by-Hop, Routing / SRv6 SRH, Fragment, Destination, AH, ESP)
+//! - ARP / RARP (Address Resolution Protocol)
 //!
 //! ## Transport Layer
 //! - TCP (with options parsing: MSS, Window Scale, SACK, Timestamps, etc.)
@@ -31,22 +31,19 @@
 //! - ICMPv4
 //! - ICMPv6
 //!
-//! ## Tunnel Protocols
-//! - VXLAN (Virtual Extensible LAN, UDP port 4789)
-//! - Geneve (Generic Network Virtualization Encapsulation, UDP port 6081)
-//! - GRE (Generic Routing Encapsulation, IP protocol 47)
-//! - NVGRE (Network Virtualization using GRE, GRE with Key and TEB protocol)
-//! - MPLS (Multi-Protocol Label Switching, EtherType 0x8847/0x8848)
-//! - Teredo (IPv6 over UDP, UDP port 3544)
-//! - GTPv1-U (GPRS Tunneling Protocol User Plane, UDP port 2152)
-//! - GTPv1-C (GPRS Tunneling Protocol Control Plane, UDP port 2123)
-//! - GTPv2-C (GTPv2 Control Plane, UDP port 2123)
-//! - L2TPv2 (Layer 2 Tunneling Protocol v2, UDP port 1701)
-//! - L2TPv3 (Layer 2 Tunneling Protocol v3, IP protocol 115)
-//! - EtherIP (Ethernet-within-IP, IP protocol 97)
-//! - PBB (Provider Backbone Bridge, EtherType 0x88E7/0x88A8)
-//! - STT (Stateless Transport Tunneling, TCP port 7471)
-//! - PPTP (Point-to-Point Tunneling Protocol, Enhanced GRE version 1)
+//! ## Tunnel, Mirroring, Wireless & L2 Shim Protocols
+//! - VXLAN (UDP ports 4789 and 8472, incl. VXLAN-GBP) and VXLAN-GPE (UDP port 4790)
+//! - Geneve (UDP port 6081, with TLV options) and GUE (UDP port 6080, Variant 0 & 1)
+//! - GRE (IP protocol 47), GRE-in-UDP (UDP port 4754), NVGRE, and PPTP (Enhanced GRE v1)
+//! - Cisco ERSPAN Type I (`GRE 0x88BE, S=0`), Type II (`GRE 0x88BE, S=1`), and Type III (`GRE 0x22EB`)
+//! - TZSP (UDP port 37008) and HP ProCurve / ArubaOS-Switch ERM (UDP port 7932)
+//! - Cisco TrustSec CMD / SGT (EtherType `0x8909`) and Cisco VN-Tag / IEEE 802.1BR (EtherType `0x8926`)
+//! - CAPWAP Data (UDP port 5247, 802.3 & 802.11 + LLC/SNAP) and Aruba WLAN GRE (`0x8200`..`0x8370`, `0x9000`)
+//! - MPLS, Explicit-NULL, RFC 5586 ACH, EoMPLS (with/without Control Word), MPLS-in-IP (proto 137), MPLS-in-UDP (UDP 6635)
+//! - GTPv1-U (UDP port 2152, incl. 5G PDU Session QFI), GTPv1-C, and GTPv2-C (UDP port 2123)
+//! - SRv6 (IPv6 Routing Type 4 SRH & `IpProto 143` L2/L3VPN), NSH (EtherType `0x894F`), and LISP Data (UDP port 4341)
+//! - L2TPv2 (UDP port 1701), L2TPv3 (IP protocol 115), PPPoE (`0x8863`/`0x8864`), and PPP (`0x880B`)
+//! - EtherIP (IP protocol 97), PBB / MAC-in-MAC (EtherType `0x88E7`/`0x88A8`), STT (TCP port 7471), and Teredo (UDP port 3544)
 //!
 //! ## IP-in-IP Tunnels
 //! - IPIP (IPv4-in-IPv4, IP protocol 4)
