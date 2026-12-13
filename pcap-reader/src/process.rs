@@ -40,7 +40,12 @@ pub fn process_packet<'a, Pkt: PacketMetadata>(
 fn record_header_stats(header: Header<'_>, local_stats: &mut LocalStats) {
     match header {
         // Link layer
-        Header::Ethernet(_) => local_stats.ethernet += 1,
+        Header::Ethernet(eth) => {
+            local_stats.ethernet += 1;
+            if eth.has_vlan() {
+                local_stats.vlan += 1;
+            }
+        }
         Header::Sll(_) => local_stats.sll += 1,
         Header::Sllv2(_) => local_stats.sllv2 += 1,
         Header::Null(_) => local_stats.null += 1,
@@ -183,7 +188,12 @@ fn dump_full_packet<Meta: PacketMetadata>(total_packets: u64, meta: &Meta, packe
 fn record_full_packet_stats(packet: &Packet<'_>, local_stats: &mut LocalStats) {
     // Update stats for link layer
     match packet.link() {
-        LinkLayer::Ethernet(_) => local_stats.ethernet += 1,
+        LinkLayer::Ethernet(eth) => {
+            local_stats.ethernet += 1;
+            if eth.has_vlan() {
+                local_stats.vlan += 1;
+            }
+        }
         LinkLayer::Sll(_) => local_stats.sll += 1,
         LinkLayer::Sllv2(_) => local_stats.sllv2 += 1,
         LinkLayer::Null(_) => local_stats.null += 1,

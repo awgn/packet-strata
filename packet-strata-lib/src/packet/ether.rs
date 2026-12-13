@@ -176,6 +176,18 @@ impl TryFrom<String> for EthAddr {
 }
 
 #[inline(always)]
+pub const fn is_vlan_ethertype(proto: EtherProto) -> bool {
+    matches!(
+        proto,
+        EtherProto::VLAN_8021Q
+            | EtherProto::VLAN_8021AD
+            | EtherProto::QINQ1
+            | EtherProto::QINQ2
+            | EtherProto::QINQ3
+    )
+}
+
+#[inline(always)]
 fn normalize_ether_proto(proto: EtherProto) -> EtherProto {
     if proto.0.get() < EtherProto::IEEE_802_3_MIN.0.get() {
         EtherProto::IEEE_802_3
@@ -234,24 +246,31 @@ impl EtherHeader {
     #[inline(never)]
     fn parse_vlan<'a>(
         eth_header: &'a EtherHeader,
-        rest: &'a [u8],
+         all_vlan_buf: &'a [u8],
     ) -> Result<(EtherHeaderVlan<'a>, &'a [u8]), super::PacketHeaderError> {
-        let (vlan1, rest) = Ether8021qHeader::from_bytes(rest)?;
-        if vlan1.proto != EtherProto::VLAN_8021Q {
-            return Ok((EtherHeaderVlan::VLAN8021Q(eth_header, vlan1), rest));
+        let (vlan1, rest1) = Ether8021qHeader::from_bytes(all_vlan_buf)?;
+        if !is_vlan_ethertype(vlan1.proto) {
+            return Ok((EtherHeaderVlan::VLAN8021Q(eth_header, vlan1), rest1));
         }
 
-        let (vlan2, rest) = Ether8021qHeader::from_bytes(rest)?;
-        if vlan2.proto == EtherProto::VLAN_8021Q {
-            return Err(super::PacketHeaderError::Other(
-                "More than two nested VLAN tags are not supported",
+        let (vlan2, rest2) = Ether8021qHeader::from_bytes(rest1)?;
+        if !is_vlan_ethertype(vlan2.proto) {
+            return Ok((
+                EtherHeaderVlan::VLAN8021QNested(eth_header, vlan1, vlan2),
+                rest2,
             ));
         }
 
-        Ok((
-            EtherHeaderVlan::VLAN8021QNested(eth_header, vlan1, vlan2),
-            rest,
-        ))
+        let (triple_ref, rest3) = zerocopy::Ref::<_, [Ether8021qHeader; 3]>::from_prefix(all_vlan_buf)
+            .map_err(|_| super::PacketHeaderError::TooShort(Ether8021qHeader::NAME))?;
+        let triple = zerocopy::Ref::into_ref(triple_ref);
+        if is_vlan_ethertype(triple[2].proto) {
+            return Err(super::PacketHeaderError::Other(
+                "More than three nested VLAN tags are not supported",
+            ));
+        }
+
+        Ok((EtherHeaderVlan::VLAN8021QTriple(eth_header, triple), rest3))
     }
 }
 
@@ -304,7 +323,10 @@ impl HeaderParser for EtherHeader {
             .map_err(|_| super::PacketHeaderError::TooShort(EtherHeaderFixed::NAME))?;
         let eth_header = zerocopy::Ref::into_ref(eth_ref);
 
-        if eth_header.proto != EtherProto::VLAN_8021Q {
+        if !is_vlan_ethertype(eth_header.proto)
+            || (eth_header.proto == EtherProto::VLAN_8021AD
+                && rest.get(2..4) == Some(&[0x88, 0xE7]))
+        {
             return Ok((EtherHeaderVlan::Standard(eth_header), rest));
         }
 
@@ -386,6 +408,7 @@ pub enum EtherHeaderVlan<'a> {
     Standard(&'a EtherHeader),
     VLAN8021Q(&'a EtherHeader, &'a Ether8021qHeader),
     VLAN8021QNested(&'a EtherHeader, &'a Ether8021qHeader, &'a Ether8021qHeader),
+    VLAN8021QTriple(&'a EtherHeader, &'a [Ether8021qHeader; 3]),
 }
 
 impl Display for EtherHeaderVlan<'_> {
@@ -421,6 +444,18 @@ impl Display for EtherHeaderVlan<'_> {
                     vlan2
                 )
             }
+            EtherHeaderVlan::VLAN8021QTriple(eth, vlans) => {
+                write!(
+                    f,
+                    "Ethernet {} -> {} proto={} [{}] [{}] [{}]",
+                    eth.source,
+                    eth.dest,
+                    eth.protocol(),
+                    vlans[0],
+                    vlans[1],
+                    vlans[2]
+                )
+            }
         }
     }
 }
@@ -434,17 +469,34 @@ impl Deref for EtherHeaderVlan<'_> {
             EtherHeaderVlan::Standard(eth) => eth,
             EtherHeaderVlan::VLAN8021Q(eth, _) => eth,
             EtherHeaderVlan::VLAN8021QNested(eth, _, _) => eth,
+            EtherHeaderVlan::VLAN8021QTriple(eth, _) => eth,
         }
     }
 }
 
 impl<'a> EtherHeaderVlan<'a> {
     #[inline(always)]
+    pub fn has_vlan(&self) -> bool {
+        !matches!(self, EtherHeaderVlan::Standard(_))
+    }
+
+    #[inline(always)]
+    pub fn vlan_count(&self) -> usize {
+        match self {
+            EtherHeaderVlan::Standard(_) => 0,
+            EtherHeaderVlan::VLAN8021Q(_, _) => 1,
+            EtherHeaderVlan::VLAN8021QNested(_, _, _) => 2,
+            EtherHeaderVlan::VLAN8021QTriple(_, _) => 3,
+        }
+    }
+
+    #[inline(always)]
     pub fn dest(&self) -> &EthAddr {
         match self {
             EtherHeaderVlan::Standard(eth) => &eth.dest,
             EtherHeaderVlan::VLAN8021Q(eth, _) => &eth.dest,
             EtherHeaderVlan::VLAN8021QNested(eth, _, _) => &eth.dest,
+            EtherHeaderVlan::VLAN8021QTriple(eth, _) => &eth.dest,
         }
     }
 
@@ -454,6 +506,7 @@ impl<'a> EtherHeaderVlan<'a> {
             EtherHeaderVlan::Standard(eth) => &eth.source,
             EtherHeaderVlan::VLAN8021Q(eth, _) => &eth.source,
             EtherHeaderVlan::VLAN8021QNested(eth, _, _) => &eth.source,
+            EtherHeaderVlan::VLAN8021QTriple(eth, _) => &eth.source,
         }
     }
 
@@ -463,6 +516,7 @@ impl<'a> EtherHeaderVlan<'a> {
             EtherHeaderVlan::Standard(eth) => eth.protocol(),
             EtherHeaderVlan::VLAN8021Q(_, vlan) => vlan.protocol(),
             EtherHeaderVlan::VLAN8021QNested(_, _, vlan) => vlan.protocol(),
+            EtherHeaderVlan::VLAN8021QTriple(_, vlans) => vlans[2].protocol(),
         }
     }
 }

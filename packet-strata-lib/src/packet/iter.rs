@@ -341,7 +341,7 @@ impl<'a> PacketIter<'a> {
                     return LinkType::Ethernet;
                 }
                 0x0806 | 0x8035 | 0x8100 | 0x88A8 | 0x88E7 | 0x8847 | 0x8848 | 0x8863 | 0x8864
-                | 0x88A4 | 0x88AB => {
+                | 0x88A4 | 0x88AB | 0x9100 | 0x9200 | 0x9300 => {
                     return LinkType::Ethernet;
                 }
                 _ => {}

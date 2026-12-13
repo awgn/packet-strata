@@ -344,6 +344,13 @@ impl From<&LinkLayer<'_>> for SmallVec<[VniLayer; 2]> {
                 });
                 sv
             }
+            LinkLayer::Ethernet(EtherHeaderVlan::VLAN8021QTriple(_, vlans)) => {
+                let mut sv = SmallVec::<[VniLayer; 2]>::new();
+                for v in *vlans {
+                    sv.push(VniLayer::Vlan { vid: v.vlan_id() });
+                }
+                sv
+            }
             _ => SmallVec::<[VniLayer; 2]>::new(),
         }
     }
@@ -519,6 +526,11 @@ impl TryFrom<&Packet<'_>> for SmallVec<[VniLayer; 4]> {
                 vni_stack.push(VniLayer::Vlan {
                     vid: eth8021q_n.vlan_id(),
                 });
+            }
+            LinkLayer::Ethernet(EtherHeaderVlan::VLAN8021QTriple(_, vlans)) => {
+                for v in *vlans {
+                    vni_stack.push(VniLayer::Vlan { vid: v.vlan_id() });
+                }
             }
             _ => {
                 // No VLAN, nothing to add
