@@ -126,6 +126,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::sctp::SctpHeader;
 use super::sll::{SllHeader, Sllv2Header};
 use super::tcp::TcpHeader;
+use super::tunnel::capwap::{parse_ieee80211_llc_snap, CapwapHeader, CAPWAP_WBID_IEEE80211};
 use super::tunnel::cmd::CiscoCmdHeader;
 use super::tunnel::erspan::{ErspanHeader, ErspanType3Header};
 use super::tunnel::etherip::{is_etherip_header, EtherIpHeader};
@@ -1041,6 +1042,14 @@ impl<'a> PacketIter<'a> {
                                 6 => NextLayer::Network(EtherProto::IPV6),
                                 _ => NextLayer::Done,
                             },
+                            tzsp_encap::IEEE_802_11 => {
+                                if let Some((proto, l3)) = parse_ieee80211_llc_snap(rest, false) {
+                                    self.remaining = l3;
+                                    NextLayer::Network(proto)
+                                } else {
+                                    NextLayer::Done
+                                }
+                            }
                             _ => NextLayer::Done,
                         }
                     };
@@ -1096,6 +1105,36 @@ impl<'a> PacketIter<'a> {
                     self.remaining = rest;
                     self.next_layer = NextLayer::Network(next_proto);
                     Some(Ok(Header::VnTag(vntag)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::Capwap => match CapwapHeader::from_bytes(self.remaining) {
+                Ok((capwap, rest)) => {
+                    if capwap.is_keepalive()
+                        || (capwap.is_fragment() && capwap.fragment_offset() > 0)
+                        || rest.is_empty()
+                    {
+                        self.remaining = rest;
+                        self.next_layer = NextLayer::Done;
+                    } else if !capwap.is_native_wireless() {
+                        self.remaining = rest;
+                        self.next_layer = NextLayer::Link(LinkType::Ethernet);
+                    } else if capwap.wbid() == CAPWAP_WBID_IEEE80211 {
+                        if let Some((proto, l3)) = parse_ieee80211_llc_snap(rest, true) {
+                            self.remaining = l3;
+                            self.next_layer = NextLayer::Network(proto);
+                        } else {
+                            self.remaining = rest;
+                            self.next_layer = NextLayer::Done;
+                        }
+                    } else {
+                        self.remaining = rest;
+                        self.next_layer = NextLayer::Done;
+                    }
+                    Some(Ok(Header::Capwap(capwap)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

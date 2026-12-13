@@ -234,6 +234,15 @@ pub enum VniLayer {
 
     /// Cisco VN-Tag / IEEE 802.1BR (`EtherType 0x8926`) carrying Destination and Source VIF IDs.
     VnTag { dvif: u16, svif: u16 },
+
+    /// CAPWAP Data tunnel (RFC 5415, `UDP 5247`)
+    ///
+    /// Contains Radio ID (`RID`), Wireless Binding ID (`WBID`), and sorted tunnel endpoints.
+    Capwap {
+        rid: u8,
+        wbid: u8,
+        endpoints: [IpAddr; 2],
+    },
 }
 
 impl fmt::Display for VniLayer {
@@ -398,6 +407,15 @@ impl fmt::Display for VniLayer {
             }
             Self::CiscoCmd { sgt } => write!(f, "cisco-cmd(sgt:{})", sgt),
             Self::VnTag { dvif, svif } => write!(f, "vntag(dvif:{} svif:{})", dvif, svif),
+            Self::Capwap {
+                rid,
+                wbid,
+                endpoints,
+            } => write!(
+                f,
+                "capwap(rid:{} wbid:{} {}↔{})",
+                rid, wbid, endpoints[0], endpoints[1]
+            ),
         }
     }
 }
@@ -555,6 +573,14 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
             TunnelLayer::VnTag(vntag) => Ok(VniLayer::VnTag {
                 dvif: vntag.dvif(),
                 svif: vntag.svif(),
+            }),
+            TunnelLayer::Capwap(capwap) => endpoints.ok_or(()).map(|mut endpoints| {
+                endpoints.sort();
+                VniLayer::Capwap {
+                    rid: capwap.rid(),
+                    wbid: capwap.wbid(),
+                    endpoints,
+                }
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

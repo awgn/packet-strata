@@ -182,6 +182,8 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     5222,  // XMPP Client
     5223,  // Apple Push Notification Service (APNS)
     5228,  // Google Cloud Messaging / FCM
+    5246,  // CAPWAP Control
+    5247,  // CAPWAP Data
     5269,  // XMPP Server
     5349,  // STUN / TURN TLS
     5353,  // mDNS

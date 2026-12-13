@@ -23,6 +23,7 @@ use crate::packet::{
     sll::{SllHeader, Sllv2Header},
     tcp::TcpHeader,
     tunnel::{
+        capwap::{parse_ieee80211_llc_snap, CapwapHeader, CAPWAP_WBID_IEEE80211},
         cmd::CiscoCmdHeader,
         erspan::{ErspanHeader, ErspanType3Header},
         etherip::{is_etherip_header, EtherIpHeader},
@@ -1174,21 +1175,28 @@ impl<'a> Packet<'a> {
             }
             TunnelType::Tzsp => {
                 let (tzsp, rest) = TzspHeader::from_bytes(buf)?;
-                let next = if !tzsp.has_payload() || rest.is_empty() {
-                    NextLayer::Done
+                let (next, inner) = if !tzsp.has_payload() || rest.is_empty() {
+                    (NextLayer::Done, rest)
                 } else {
                     match tzsp.encap_protocol() {
-                        tzsp_encap::ETHERNET => NextLayer::Link(LinkType::Ethernet),
-                        tzsp_encap::PPP => NextLayer::Tunnel(TunnelType::Ppp),
+                        tzsp_encap::ETHERNET => (NextLayer::Link(LinkType::Ethernet), rest),
+                        tzsp_encap::PPP => (NextLayer::Tunnel(TunnelType::Ppp), rest),
                         tzsp_encap::RAW_UO | tzsp_encap::RAW_IP => match rest[0] >> 4 {
-                            4 => NextLayer::Network(EtherProto::IPV4),
-                            6 => NextLayer::Network(EtherProto::IPV6),
-                            _ => NextLayer::Done,
+                            4 => (NextLayer::Network(EtherProto::IPV4), rest),
+                            6 => (NextLayer::Network(EtherProto::IPV6), rest),
+                            _ => (NextLayer::Done, rest),
                         },
-                        _ => NextLayer::Done,
+                        tzsp_encap::IEEE_802_11 => {
+                            if let Some((proto, l3)) = parse_ieee80211_llc_snap(rest, false) {
+                                (NextLayer::Network(proto), l3)
+                            } else {
+                                (NextLayer::Done, rest)
+                            }
+                        }
+                        _ => (NextLayer::Done, rest),
                     }
                 };
-                Ok((TunnelLayer::Tzsp(tzsp), next, rest))
+                Ok((TunnelLayer::Tzsp(tzsp), next, inner))
             }
             TunnelType::HpErm => {
                 let (erm, rest) = HpErmHeader::from_bytes(buf)?;
@@ -1222,6 +1230,26 @@ impl<'a> Packet<'a> {
                     NextLayer::Network(vntag.protocol()),
                     rest,
                 ))
+            }
+            TunnelType::Capwap => {
+                let (capwap, rest) = CapwapHeader::from_bytes(buf)?;
+                let (next, inner) = if capwap.is_keepalive()
+                    || (capwap.is_fragment() && capwap.fragment_offset() > 0)
+                    || rest.is_empty()
+                {
+                    (NextLayer::Done, rest)
+                } else if !capwap.is_native_wireless() {
+                    (NextLayer::Link(LinkType::Ethernet), rest)
+                } else if capwap.wbid() == CAPWAP_WBID_IEEE80211 {
+                    if let Some((proto, l3)) = parse_ieee80211_llc_snap(rest, true) {
+                        (NextLayer::Network(proto), l3)
+                    } else {
+                        (NextLayer::Done, rest)
+                    }
+                } else {
+                    (NextLayer::Done, rest)
+                };
+                Ok((TunnelLayer::Capwap(capwap), next, inner))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

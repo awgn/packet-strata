@@ -7,6 +7,7 @@ use super::ipv6::Ipv6HeaderExt;
 use super::iter::LinkType;
 use super::protocol::{EtherProto, IpProto};
 use super::tunnel::{
+    capwap::{is_capwap_plaintext, CAPWAP_DATA_PORT},
     geneve::GENEVE_PORT,
     gtpv1::{GTPV1_C_PORT, GTPV1_U_PORT},
     hp_erm::HP_ERM_PORT,
@@ -85,6 +86,8 @@ pub(crate) enum TunnelType {
     CiscoCmd,
     /// Cisco VN-Tag / IEEE 802.1BR (EtherType 0x8926)
     VnTag,
+    /// CAPWAP Data tunnel (RFC 5415/5416, UDP port 5247)
+    Capwap,
 }
 
 /// Detect tunnel type from UDP ports
@@ -118,6 +121,9 @@ pub(crate) fn detect_udp_tunnel(
         {
             return Some(TunnelType::HpErm);
         }
+        CAPWAP_DATA_PORT if is_capwap_plaintext(payload) => {
+            return Some(TunnelType::Capwap);
+        }
         L2TP_PORT => return Some(TunnelType::L2tpv2), // L2TPv2 over UDP
         GTPV1_U_PORT => {
             // GTPv1-U user plane
@@ -149,6 +155,11 @@ pub(crate) fn detect_udp_tunnel(
     // Check source port for L2TP (can be either direction)
     if src_port == L2TP_PORT {
         return Some(TunnelType::L2tpv2);
+    }
+
+    // Check source port for CAPWAP Data downlink (WLC -> AP)
+    if src_port == CAPWAP_DATA_PORT && is_capwap_plaintext(payload) {
+        return Some(TunnelType::Capwap);
     }
 
     // Check source port for GTP control/user responses (e.g. GTPv1-C / GTPv2-C from 2123)
