@@ -32,6 +32,7 @@ use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2HeaderOpt, L2tpv3SessionHeaderCookie};
 use super::tunnel::mpls::MplsLabelStack;
+use super::tunnel::nsh::NshHeaderOpt;
 use super::tunnel::nvgre::NvgreHeader;
 use super::tunnel::pbb::PbbHeader;
 use super::tunnel::ppp::PppHeader;
@@ -167,6 +168,9 @@ pub enum Header<'a> {
     /// Generic UDP Encapsulation (GUE) header
     Gue(GueHeader<'a>),
 
+    /// Network Service Header (NSH, RFC 8300)
+    Nsh(NshHeaderOpt<'a>),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -235,6 +239,7 @@ impl<'a> Header<'a> {
             Header::Capwap(_) => "CAPWAP",
             Header::ArubaWlan(_) => "Aruba-WLAN",
             Header::Gue(_) => "GUE",
+            Header::Nsh(_) => "NSH",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -291,6 +296,7 @@ impl<'a> Header<'a> {
                 | Header::Capwap(_)
                 | Header::ArubaWlan(_)
                 | Header::Gue(_)
+                | Header::Nsh(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -342,6 +348,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::Capwap(h) => f.debug_tuple("Capwap").field(h).finish(),
             Header::ArubaWlan(h) => f.debug_tuple("ArubaWlan").field(h).finish(),
             Header::Gue(h) => f.debug_tuple("Gue").field(h).finish(),
+            Header::Nsh(h) => f.debug_tuple("Nsh").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -393,6 +400,7 @@ impl std::fmt::Display for Header<'_> {
             Header::Capwap(h) => write!(f, "{}", h),
             Header::ArubaWlan(h) => write!(f, "{}", h),
             Header::Gue(h) => write!(f, "{}", h),
+            Header::Nsh(h) => write!(f, "{}", h),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -735,6 +743,7 @@ pub enum TunnelLayer<'a> {
     Capwap(CapwapHeaderOpt<'a>),
     ArubaWlan(ArubaWlanHeader),
     Gue(GueHeader<'a>),
+    Nsh(NshHeaderOpt<'a>),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -850,6 +859,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::Capwap(h) => write!(f, "{}", h),
             TunnelLayer::ArubaWlan(h) => write!(f, "{}", h),
             TunnelLayer::Gue(h) => write!(f, "{}", h),
+            TunnelLayer::Nsh(h) => write!(f, "{}", h),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),

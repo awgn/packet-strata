@@ -141,6 +141,7 @@ use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2Header, L2tpv3SessionHeader};
 use super::tunnel::mpls::MplsLabelStack;
+use super::tunnel::nsh::NshHeader;
 use super::tunnel::nvgre::NvgreHeader;
 use super::tunnel::pbb::PbbHeader;
 use super::tunnel::ppp::PppHeader;
@@ -614,6 +615,7 @@ impl<'a> PacketIter<'a> {
             | EtherProto::QINQ3 => self.parse_tunnel(TunnelType::Vlan),
             EtherProto::CISCO_CMD => self.parse_tunnel(TunnelType::CiscoCmd),
             EtherProto::VNTAG => self.parse_tunnel(TunnelType::VnTag),
+            EtherProto::NSH => self.parse_tunnel(TunnelType::Nsh),
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
                 // PPPoE Discovery (0x8863) or Session (0x8864)
                 self.parse_tunnel(TunnelType::Pppoe)
@@ -1189,6 +1191,25 @@ impl<'a> PacketIter<'a> {
                         GueHeader::Variant1 { .. } => NextLayer::Done,
                     };
                     Some(Ok(Header::Gue(gue)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::Nsh => match NshHeader::from_bytes(self.remaining) {
+                Ok((nsh, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = if nsh.is_oam() || rest.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        match nsh.inner_ether_proto() {
+                            Some(EtherProto::TEB) => NextLayer::Link(LinkType::Ethernet),
+                            Some(proto) => NextLayer::Network(proto),
+                            None => NextLayer::Done,
+                        }
+                    };
+                    Some(Ok(Header::Nsh(nsh)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

@@ -37,6 +37,7 @@ use crate::packet::{
         ipip::IpipTunnel,
         l2tp::{L2tpv2Header, L2tpv3SessionHeader},
         mpls::MplsLabelStack,
+        nsh::NshHeader,
         nvgre::NvgreHeader,
         pbb::PbbHeader,
         ppp::PppHeader,
@@ -492,6 +493,7 @@ impl<'a> Packet<'a> {
             | EtherProto::QINQ3
             | EtherProto::CISCO_CMD
             | EtherProto::VNTAG
+            | EtherProto::NSH
             | EtherProto::PPP_DISC
             | EtherProto::PPP_SES
             | EtherProto::PPP
@@ -841,6 +843,10 @@ impl<'a> Packet<'a> {
             )),
             EtherProto::VNTAG => Ok(NetworkResult::Tunnel(
                 NextLayer::Tunnel(TunnelType::VnTag),
+                buf,
+            )),
+            EtherProto::NSH => Ok(NetworkResult::Tunnel(
+                NextLayer::Tunnel(TunnelType::Nsh),
                 buf,
             )),
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
@@ -1285,6 +1291,19 @@ impl<'a> Packet<'a> {
                     GueHeader::Variant1 { .. } => NextLayer::Done,
                 };
                 Ok((TunnelLayer::Gue(gue), next, rest))
+            }
+            TunnelType::Nsh => {
+                let (nsh, rest) = NshHeader::from_bytes(buf)?;
+                let next = if nsh.is_oam() || rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    match nsh.inner_ether_proto() {
+                        Some(EtherProto::TEB) => NextLayer::Link(LinkType::Ethernet),
+                        Some(proto) => NextLayer::Network(proto),
+                        None => NextLayer::Done,
+                    }
+                };
+                Ok((TunnelLayer::Nsh(nsh), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

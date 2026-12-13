@@ -256,6 +256,11 @@ pub enum VniLayer {
         vnid: Option<u32>,
         endpoints: [IpAddr; 2],
     },
+
+    /// Network Service Header (RFC 8300, `EtherType 0x894F`)
+    ///
+    /// Contains 24-bit Service Path Identifier (`SPI`) and 8-bit Service Index (`SI`).
+    Nsh { spi: u32, si: u8 },
 }
 
 impl fmt::Display for VniLayer {
@@ -437,6 +442,7 @@ impl fmt::Display for VniLayer {
                 }
                 write!(f, "{}↔{})", endpoints[0], endpoints[1])
             }
+            Self::Nsh { spi, si } => write!(f, "nsh(spi:{} si:{})", spi, si),
         }
     }
 }
@@ -612,6 +618,10 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                     endpoints.sort();
                 }
                 VniLayer::Gue { vnid, endpoints }
+            }),
+            TunnelLayer::Nsh(nsh) => Ok(VniLayer::Nsh {
+                spi: nsh.service_path_id(),
+                si: nsh.service_index(),
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

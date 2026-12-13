@@ -94,6 +94,8 @@ pub(crate) enum TunnelType {
     ArubaWlan(u8),
     /// Generic UDP Encapsulation (`UDP 6080`)
     Gue,
+    /// Network Service Header (`EtherType 0x894F`, RFC 8300)
+    Nsh,
 }
 
 /// Detect tunnel type from UDP ports
