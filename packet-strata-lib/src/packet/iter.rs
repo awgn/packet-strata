@@ -140,6 +140,7 @@ use super::tunnel::gue::GueHeader;
 use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2Header, L2tpv3SessionHeader};
+use super::tunnel::lisp::LispHeader;
 use super::tunnel::mpls::MplsLabelStack;
 use super::tunnel::nsh::NshHeader;
 use super::tunnel::nvgre::NvgreHeader;
@@ -1263,6 +1264,22 @@ impl<'a> PacketIter<'a> {
                 };
                 Some(Ok(Header::Srv6(None)))
             }
+            TunnelType::Lisp => match LispHeader::from_bytes(self.remaining) {
+                Ok((lisp, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = match rest.first().map(|b| b >> 4) {
+                        Some(4) => NextLayer::Network(EtherProto::IPV4),
+                        Some(6) => NextLayer::Network(EtherProto::IPV6),
+                        _ if looks_like_ethernet_frame(rest) => NextLayer::Link(LinkType::Ethernet),
+                        _ => NextLayer::Done,
+                    };
+                    Some(Ok(Header::Lisp(lisp)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
             TunnelType::Nvgre => match NvgreHeader::from_bytes(self.remaining) {
                 Ok((nvgre, rest)) => {
                     self.remaining = rest;

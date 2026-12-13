@@ -115,6 +115,7 @@ pub mod gue;
 pub mod hp_erm;
 pub mod ipip;
 pub mod l2tp;
+pub mod lisp;
 pub mod mpls;
 pub mod nsh;
 pub mod nvgre;

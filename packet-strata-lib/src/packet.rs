@@ -36,6 +36,7 @@ use crate::packet::{
         hp_erm::HpErmHeader,
         ipip::IpipTunnel,
         l2tp::{L2tpv2Header, L2tpv3SessionHeader},
+        lisp::LispHeader,
         mpls::MplsLabelStack,
         nsh::NshHeader,
         nvgre::NvgreHeader,
@@ -1373,6 +1374,16 @@ impl<'a> Packet<'a> {
                     NextLayer::Done
                 };
                 Ok((TunnelLayer::Srv6(None), next, buf))
+            }
+            TunnelType::Lisp => {
+                let (lisp, rest) = LispHeader::from_bytes(buf)?;
+                let next = match rest.first().map(|b| b >> 4) {
+                    Some(4) => NextLayer::Network(EtherProto::IPV4),
+                    Some(6) => NextLayer::Network(EtherProto::IPV6),
+                    _ if looks_like_ethernet_frame(rest) => NextLayer::Link(LinkType::Ethernet),
+                    _ => NextLayer::Done,
+                };
+                Ok((TunnelLayer::Lisp(lisp), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

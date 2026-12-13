@@ -172,6 +172,8 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     4222,  // NATS
     4317,  // OpenTelemetry OTLP gRPC
     4318,  // OpenTelemetry OTLP HTTP
+    4341,  // LISP Data Plane
+    4342,  // LISP Control Plane
     4500,  // IPsec NAT-T
     4754,  // GRE-in-UDP (RFC 8086)
     4789,  // VXLAN

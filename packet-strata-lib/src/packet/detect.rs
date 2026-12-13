@@ -14,6 +14,7 @@ use super::tunnel::{
     gue::{is_gue_payload, GUE_PORT},
     hp_erm::HP_ERM_PORT,
     l2tp::L2TP_PORT,
+    lisp::{is_lisp_data_payload, LISP_DATA_PORT},
     stt::STT_PORT,
     teredo::TEREDO_PORT,
     tzsp::{is_tzsp_payload, TZSP_PORT},
@@ -103,6 +104,8 @@ pub(crate) enum TunnelType {
     },
     /// Reduced SRv6 / RFC 8986 Ethernet-in-IPv6 (`IpProto::ETHERNET = 143` without SRH)
     Srv6Red,
+    /// LISP Data Plane tunnel (RFC 6830, `UDP 4341`)
+    Lisp,
 }
 
 /// Detect tunnel type from UDP ports
@@ -127,6 +130,9 @@ pub(crate) fn detect_udp_tunnel(
         GRE_IN_UDP_PORT => return Some(detect_gre_variant(payload)),
         GUE_PORT if payload.is_empty() || is_gue_payload(payload) => {
             return Some(TunnelType::Gue);
+        }
+        LISP_DATA_PORT if payload.is_empty() || is_lisp_data_payload(payload) => {
+            return Some(TunnelType::Lisp);
         }
         GENEVE_PORT => return Some(TunnelType::Geneve),
         TEREDO_PORT => return Some(TunnelType::Teredo),

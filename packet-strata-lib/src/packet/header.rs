@@ -31,6 +31,7 @@ use super::tunnel::gue::GueHeader;
 use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2HeaderOpt, L2tpv3SessionHeaderCookie};
+use super::tunnel::lisp::LispHeader;
 use super::tunnel::mpls::MplsLabelStack;
 use super::tunnel::nsh::NshHeaderOpt;
 use super::tunnel::nvgre::NvgreHeader;
@@ -175,6 +176,9 @@ pub enum Header<'a> {
     /// SRv6 (Segment Routing over IPv6, RFC 8754 / RFC 8986) header (`None` for Reduced SRH)
     Srv6(Option<Srv6Header<'a>>),
 
+    /// LISP (Locator/ID Separation Protocol) Data Plane header (RFC 6830)
+    Lisp(&'a LispHeader),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -245,6 +249,7 @@ impl<'a> Header<'a> {
             Header::Gue(_) => "GUE",
             Header::Nsh(_) => "NSH",
             Header::Srv6(_) => "SRv6",
+            Header::Lisp(_) => "LISP",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -303,6 +308,7 @@ impl<'a> Header<'a> {
                 | Header::Gue(_)
                 | Header::Nsh(_)
                 | Header::Srv6(_)
+                | Header::Lisp(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -356,6 +362,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::Gue(h) => f.debug_tuple("Gue").field(h).finish(),
             Header::Nsh(h) => f.debug_tuple("Nsh").field(h).finish(),
             Header::Srv6(h) => f.debug_tuple("Srv6").field(h).finish(),
+            Header::Lisp(h) => f.debug_tuple("Lisp").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -410,6 +417,7 @@ impl std::fmt::Display for Header<'_> {
             Header::Nsh(h) => write!(f, "{}", h),
             Header::Srv6(Some(h)) => write!(f, "{}", h),
             Header::Srv6(None) => write!(f, "SRv6 reduced-srh"),
+            Header::Lisp(h) => write!(f, "{}", h),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -754,6 +762,7 @@ pub enum TunnelLayer<'a> {
     Gue(GueHeader<'a>),
     Nsh(NshHeaderOpt<'a>),
     Srv6(Option<Srv6Header<'a>>),
+    Lisp(&'a LispHeader),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -872,6 +881,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::Nsh(h) => write!(f, "{}", h),
             TunnelLayer::Srv6(Some(h)) => write!(f, "{}", h),
             TunnelLayer::Srv6(None) => write!(f, "SRv6 reduced-srh"),
+            TunnelLayer::Lisp(h) => write!(f, "{}", h),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),

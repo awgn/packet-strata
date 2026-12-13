@@ -77,6 +77,7 @@ pub struct LocalStats {
     pub gue: u64,
     pub nsh: u64,
     pub srv6: u64,
+    pub lisp: u64,
     pub pbb: u64,
     pub stt: u64,
     pub pptp: u64,
@@ -159,6 +160,7 @@ impl LocalStats {
         flush_counter!(gue);
         flush_counter!(nsh);
         flush_counter!(srv6);
+        flush_counter!(lisp);
         flush_counter!(pbb);
         flush_counter!(stt);
         flush_counter!(pptp);
@@ -242,6 +244,7 @@ pub struct Stats {
     pub gue: AtomicU64,
     pub nsh: AtomicU64,
     pub srv6: AtomicU64,
+    pub lisp: AtomicU64,
     pub pbb: AtomicU64,
     pub stt: AtomicU64,
     pub pptp: AtomicU64,
@@ -304,6 +307,7 @@ impl Stats {
             + self.get(&self.gue)
             + self.get(&self.nsh)
             + self.get(&self.srv6)
+            + self.get(&self.lisp)
             + self.get(&self.pbb)
             + self.get(&self.stt)
             + self.get(&self.pptp)
@@ -454,6 +458,9 @@ impl Display for Stats {
             }
             if self.get(&self.srv6) > 0 {
                 writeln!(f, "  SRv6: {}", self.get(&self.srv6))?;
+            }
+            if self.get(&self.lisp) > 0 {
+                writeln!(f, "  LISP: {}", self.get(&self.lisp))?;
             }
             if self.get(&self.pbb) > 0 {
                 writeln!(f, "  PBB: {}", self.get(&self.pbb))?;

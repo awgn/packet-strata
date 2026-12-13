@@ -270,6 +270,14 @@ pub enum VniLayer {
         sid: Ipv6Addr,
         endpoints: [IpAddr; 2],
     },
+
+    /// Locator/ID Separation Protocol (LISP) Data Plane (RFC 6830, `UDP 4341`)
+    ///
+    /// Contains optional 24-bit Instance ID (`I = 1`) and RLOC tunnel endpoints.
+    Lisp {
+        instance_id: Option<u32>,
+        endpoints: [IpAddr; 2],
+    },
 }
 
 impl fmt::Display for VniLayer {
@@ -454,6 +462,16 @@ impl fmt::Display for VniLayer {
             Self::Nsh { spi, si } => write!(f, "nsh(spi:{} si:{})", spi, si),
             Self::Srv6 { sid, endpoints } => {
                 write!(f, "srv6(sid:{} {}↔{})", sid, endpoints[0], endpoints[1])
+            }
+            Self::Lisp {
+                instance_id,
+                endpoints,
+            } => {
+                write!(f, "lisp(")?;
+                if let Some(iid) = instance_id {
+                    write!(f, "iid:{} ", iid)?;
+                }
+                write!(f, "{}↔{})", endpoints[0], endpoints[1])
             }
         }
     }
@@ -648,6 +666,16 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                 };
                 Ok(VniLayer::Srv6 { sid, endpoints })
             }
+            TunnelLayer::Lisp(lisp) => endpoints.ok_or(()).map(|mut endpoints| {
+                let instance_id = lisp.instance_id();
+                if instance_id.is_none() {
+                    endpoints.sort();
+                }
+                VniLayer::Lisp {
+                    instance_id,
+                    endpoints,
+                }
+            }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel
                 match ipip.outer_header() {
