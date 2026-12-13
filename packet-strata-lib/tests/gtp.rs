@@ -144,7 +144,7 @@ fn test_gtp_pcaps() {
         assert_eq!(pkts.len(), 1);
         let lt = LinkType::from_dlt_or_guess(Some(dlt), &pkts[0]);
         let pkt = Packet::from_bytes(&pkts[0], lt, ParseMode::Innermost).unwrap();
-        assert!(pkt.tunnels().len() >= 1);
+        assert!(!pkt.tunnels().is_empty());
         assert!(pkt.network().is_some());
     }
     if let Some((dlt, pkts)) = common::read_pcap_packets("gtpu-5g-pdu-session.pcap") {

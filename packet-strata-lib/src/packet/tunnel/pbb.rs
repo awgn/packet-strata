@@ -546,10 +546,10 @@ impl PbbHeader {
     /// Parse PBB header after the outer link layer has already consumed the PBB EtherType
     /// (`0x88E7` I-Tag, or `0x88A8` B-Tag followed by `0x88E7` I-Tag).
     /// Also tolerates buffers that still start with `0x88E7` or `0x88A8`.
-    pub fn parse_after_ethertype<'a>(
+    pub fn parse_after_ethertype(
         ether_proto: EtherProto,
-        buf: &'a [u8],
-    ) -> Result<(Self, &'a [u8]), crate::packet::PacketHeaderError> {
+        buf: &[u8],
+    ) -> Result<(Self, &[u8]), crate::packet::PacketHeaderError> {
         use crate::packet::PacketHeaderError;
 
         if ether_proto == EtherProto::VLAN_8021AH {

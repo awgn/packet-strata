@@ -786,7 +786,8 @@ impl<'a> PacketIter<'a> {
     }
 
     /// Parse tunnel header
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     fn parse_tunnel(
         &mut self,
         tunnel_type: TunnelType,
