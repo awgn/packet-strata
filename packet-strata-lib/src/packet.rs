@@ -4,6 +4,7 @@ use std::mem;
 use thiserror::Error;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Ref, Unaligned};
 
+use crate::metadata::PacketMetadata;
 use crate::packet::{
     arp::{ArpHeader, ArpHeaderFull},
     detect::{
@@ -640,19 +641,33 @@ impl<'a> Packet<'a> {
                 NextLayer::Transport(ip_proto) => {
                     match Self::parse_transport(remaining, ip_proto, mode)? {
                         TransportResult::Transport(t, next, rest) => {
+                            let clamped = match (&network, &next) {
+                                (Some(net), NextLayer::Done) => {
+                                    Self::clamp_to_ip_length(net, remaining, rest)
+                                }
+                                _ => rest,
+                            };
                             transport = Some(t);
                             next_layer = next;
-                            remaining = rest;
+                            remaining = clamped;
                         }
                         TransportResult::Icmp(icmp, rest) => {
+                            let clamped = match &network {
+                                Some(net) => Self::clamp_to_ip_length(net, remaining, rest),
+                                None => rest,
+                            };
                             transport = Some(TransportLayer::Icmp(icmp));
                             next_layer = NextLayer::Done;
-                            remaining = rest;
+                            remaining = clamped;
                         }
                         TransportResult::Icmp6(icmp6, rest) => {
+                            let clamped = match &network {
+                                Some(net) => Self::clamp_to_ip_length(net, remaining, rest),
+                                None => rest,
+                            };
                             transport = Some(TransportLayer::Icmp6(icmp6));
                             next_layer = NextLayer::Done;
-                            remaining = rest;
+                            remaining = clamped;
                         }
                         TransportResult::Tunnel(next, rest) => {
                             // Keep outer_ip_for_tunnel for the upcoming tunnel parsing
@@ -660,8 +675,12 @@ impl<'a> Packet<'a> {
                             remaining = rest;
                         }
                         TransportResult::Done(rest) => {
+                            let clamped = match &network {
+                                Some(net) => Self::clamp_to_ip_length(net, remaining, rest),
+                                None => rest,
+                            };
                             next_layer = NextLayer::Done;
-                            remaining = rest;
+                            remaining = clamped;
                         }
                     }
                 }
@@ -1505,6 +1524,72 @@ impl<'a> Packet<'a> {
     #[inline(always)]
     pub fn data(&self) -> &'a [u8] {
         self.data
+    }
+
+    /// Computes the true L4 (or innermost) payload byte length on the wire, accounting
+    /// for capture `snaplen` truncation (`meta.caplen() < meta.origlen()`) while stripping
+    /// L2 Ethernet trailer padding, bounding forged IP/UDP header lengths to physical wire
+    /// bytes, and preserving TSO/GSO super-frame lengths (`total_length == 0`).
+    #[inline(always)]
+    pub fn wire_payload_len<M: PacketMetadata>(&self, meta: &M) -> usize {
+        let wire_len = meta.wire_len() as usize;
+        let raw = meta.data();
+        let actual_cap = raw.len().min(meta.caplen() as usize);
+        let trunc_bytes = wire_len.saturating_sub(actual_cap);
+
+        // Fast path: untruncated packet — `self.data` already strips L2 trailer padding
+        // and clamps forged IP lengths to captured bytes.
+        if trunc_bytes == 0 {
+            return self.data.len();
+        }
+
+        // Physical wire payload upper bound: prefer exact byte offset of `self.data`
+        // within `meta.data()` when `self` was zero-copy parsed from `meta.data()`.
+        let base_start = raw.as_ptr() as usize;
+        let base_end = base_start.saturating_add(raw.len());
+        let data_start = self.data.as_ptr() as usize;
+        let mut max_payload = if data_start >= base_start && data_start <= base_end {
+            wire_len.saturating_sub(data_start - base_start)
+        } else {
+            self.data.len().saturating_add(trunc_bytes)
+        };
+
+        let l4_hdr_len = match &self.transport {
+            Some(TransportLayer::Tcp(tcp)) => (tcp.data_offset() as usize) * 4,
+            Some(TransportLayer::Udp(udp)) => udp.header_len(),
+            Some(TransportLayer::Sctp(sctp)) => sctp.header_len(),
+            Some(TransportLayer::Icmp(_)) => IcmpHeader::FIXED_LEN,
+            Some(TransportLayer::Icmp6(_)) => Icmp6Header::FIXED_LEN,
+            None => 0,
+        };
+
+        match &self.network {
+            Some(NetworkLayer::Ipv4(ipv4)) => {
+                let total = ipv4.header.total_length();
+                let ip_hdr_len = (ipv4.header.ihl() as usize) * 4;
+                if total >= ip_hdr_len {
+                    let nominal = total.saturating_sub(ip_hdr_len + l4_hdr_len);
+                    max_payload = max_payload.min(nominal);
+                }
+            }
+            Some(NetworkLayer::Ipv6(ipv6)) => {
+                let plen = ipv6.header.payload_length();
+                if plen > 0 {
+                    let nominal = plen.saturating_sub(ipv6.raw_extensions.len() + l4_hdr_len);
+                    max_payload = max_payload.min(nominal);
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(TransportLayer::Udp(udp)) = &self.transport {
+            let ulen = udp.length() as usize;
+            if ulen >= UdpHeader::FIXED_LEN {
+                max_payload = max_payload.min(ulen - UdpHeader::FIXED_LEN);
+            }
+        }
+
+        max_payload
     }
 
     /// Computes a fast, bidirectional (symmetric) 64-bit flow steering hash from this

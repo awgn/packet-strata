@@ -159,7 +159,7 @@ pub fn process_iterate_headers<'a, Pkt: PacketMetadata>(
     args: &Args,
 ) {
     local_stats.total_packets += 1;
-    local_stats.total_bytes += pkt.caplen() as u64;
+    local_stats.total_bytes += pkt.wire_len() as u64;
 
     let lt = LinkType::from_dlt_or_guess(dlt, pkt.data());
 
@@ -295,7 +295,7 @@ pub fn process_full_packet<'a, Meta: PacketMetadata>(
     args: &Args,
 ) {
     local_stats.total_packets += 1;
-    local_stats.total_bytes += meta.caplen() as u64;
+    local_stats.total_bytes += meta.wire_len() as u64;
 
     let lt = LinkType::from_dlt_or_guess(dlt, meta.data());
 

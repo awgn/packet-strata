@@ -1,4 +1,5 @@
 use clap::Parser;
+use packet_strata::metadata::PacketMetadata;
 use packet_strata::tracker::{vni::VniMapper, FlowTrackerV4, FlowTrackerV6};
 use pcap_parser::traits::PcapReaderIterator;
 use pcap_parser::*;
@@ -122,7 +123,7 @@ fn process_pcap(
                         match block {
                             PcapBlockOwned::NG(Block::EnhancedPacket(epb)) => {
                                 packet_count += 1;
-                                bytes_count += epb.caplen as u64;
+                                bytes_count += epb.wire_len() as u64;
                                 let dlt = ng_interfaces.get(epb.if_id as usize).copied();
                                 process::process_packet(
                                     packet_count,
@@ -136,7 +137,7 @@ fn process_pcap(
                             }
                             PcapBlockOwned::NG(Block::SimplePacket(spb)) => {
                                 packet_count += 1;
-                                bytes_count += spb.origlen as u64;
+                                bytes_count += spb.wire_len() as u64;
                                 let dlt = ng_interfaces.first().copied();
                                 process::process_packet(
                                     packet_count,
@@ -186,7 +187,7 @@ fn process_pcap(
                         match block {
                             PcapBlockOwned::Legacy(packet) => {
                                 packet_count += 1;
-                                bytes_count += packet.caplen as u64;
+                                bytes_count += packet.wire_len() as u64;
                                 process::process_packet(
                                     packet_count,
                                     legacy_dlt,

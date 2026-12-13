@@ -7,6 +7,13 @@ pub trait PacketMetadata {
     fn origlen(&self) -> u32;
     fn data(&self) -> &[u8];
     fn timestamp(&self) -> Timestamp;
+
+    /// Returns the true wire byte length of the packet (`origlen.max(caplen)`),
+    /// guarding against synthetic or malformed metadata where `origlen < caplen`.
+    #[inline]
+    fn wire_len(&self) -> u32 {
+        self.origlen().max(self.caplen())
+    }
 }
 
 impl<'a> PacketMetadata for LegacyPcapBlock<'a> {

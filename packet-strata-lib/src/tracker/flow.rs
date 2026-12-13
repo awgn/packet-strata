@@ -266,7 +266,13 @@ impl TcpState {
         meta: &Meta,
         metrics: &FlowMetrics,
     ) {
-        self.update_with_ts(pkt, dir, meta.timestamp(), metrics);
+        self.update_with_ts(
+            pkt,
+            dir,
+            meta.timestamp(),
+            pkt.wire_payload_len(meta),
+            metrics,
+        );
     }
 
     #[inline(always)]
@@ -275,11 +281,12 @@ impl TcpState {
         pkt: &Packet<'_>,
         dir: PacketDirection,
         ts: Timestamp,
+        wire_payload_len: usize,
         metrics: &FlowMetrics,
     ) {
         if let Some(TransportLayer::Tcp(hdr)) = pkt.transport() {
             let seq = hdr.sequence_number();
-            let payload_len = pkt.data().len() as u32;
+            let payload_len = wire_payload_len as u32;
             let end_seq = seq.wrapping_add(payload_len);
 
             let (expected_seq, rtx, dir_pkts) = match dir {
@@ -393,12 +400,23 @@ impl FlowMetrics {
         dir: PacketDirection,
         meta: &Meta,
     ) {
-        let payload_len = pkt.data().len() as u64;
-        let caplen = meta.caplen() as u64;
+        self.update_with_payload_len(pkt, dir, meta, pkt.wire_payload_len(meta));
+    }
+
+    #[inline(always)]
+    pub(crate) fn update_with_payload_len<Meta: PacketMetadata>(
+        &mut self,
+        pkt: &Packet<'_>,
+        dir: PacketDirection,
+        meta: &Meta,
+        wire_payload_len: usize,
+    ) {
+        let payload_len = wire_payload_len as u64;
+        let wire_bytes = meta.wire_len() as u64;
         let is_payload = payload_len > 0;
         match dir {
             PacketDirection::Upwards => {
-                self.u_bytes += caplen;
+                self.u_bytes += wire_bytes;
                 self.u_pkts += 1;
                 self.u_payload_bytes += payload_len;
                 self.u_payload_pkts += is_payload as u32;
@@ -408,7 +426,7 @@ impl FlowMetrics {
                 };
             }
             PacketDirection::Downwards => {
-                self.d_bytes += caplen;
+                self.d_bytes += wire_bytes;
                 self.d_pkts += 1;
                 self.d_payload_bytes += payload_len;
                 self.d_payload_pkts += is_payload as u32;
@@ -622,12 +640,15 @@ where
         dir: PacketDirection,
     ) -> PacketDirection {
         let ts = meta.timestamp();
+        let wire_payload_len = pkt.wire_payload_len(meta);
         self.base.timing.last = ts;
-        self.base.metrics.update(pkt, dir, meta);
+        self.base
+            .metrics
+            .update_with_payload_len(pkt, dir, meta, wire_payload_len);
         self.base.ip.update(pkt, dir, &self.base.metrics);
         self.base
             .tcp
-            .update_with_ts(pkt, dir, ts, &self.base.metrics);
+            .update_with_ts(pkt, dir, ts, wire_payload_len, &self.base.metrics);
         self.data.process(meta, pkt, dir, &mut self.base);
         dir
     }
@@ -1030,5 +1051,272 @@ mod tests {
             &pkt_ka,
         );
         assert_eq!(flow.base.tcp.u_rtx, 1);
+    }
+
+    struct SnaplenMeta<'a> {
+        ts: Timestamp,
+        caplen: u32,
+        origlen: u32,
+        raw: &'a [u8],
+    }
+
+    impl PacketMetadata for SnaplenMeta<'_> {
+        fn timestamp(&self) -> Timestamp {
+            self.ts
+        }
+        fn caplen(&self) -> u32 {
+            self.caplen
+        }
+        fn origlen(&self) -> u32 {
+            self.origlen
+        }
+        fn data(&self) -> &[u8] {
+            self.raw
+        }
+    }
+
+    #[test]
+    fn test_snaplen_truncated_tcp_segment_bytes_and_seq_tracking() {
+        let mut vni = VniMapper::default();
+        let clt_ip = [10, 0, 0, 1];
+        let srv_ip = [10, 0, 0, 2];
+        let payload_1460 = vec![0x41u8; 1460];
+
+        // 1. 1514B Ethernet(14) + IPv4(20) + TCP(20) + 1460B payload truncated at snaplen = 256
+        let full1 =
+            build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 1000, 1, 0x18, &payload_1460);
+        assert_eq!(full1.len(), 1514);
+        let cap1 = &full1[..256];
+        let meta1 = SnaplenMeta {
+            ts: Timestamp(1),
+            caplen: 256,
+            origlen: 1514,
+            raw: cap1,
+        };
+        let pkt1 = Packet::from_bytes(meta1.data(), LinkType::Ethernet, ParseMode::Innermost)
+            .unwrap();
+        assert_eq!(pkt1.data().len(), 202);
+        assert_eq!(pkt1.wire_payload_len(&meta1), 1460);
+
+        let tuple = TupleV4::new(&pkt1, &mut vni).unwrap();
+        let mut flow: FlowIpV4<()> = Flow::new(Timestamp(1), tuple, &pkt1);
+        flow.update(&meta1, &pkt1);
+
+        assert_eq!(flow.base.metrics.u_bytes, 1514);
+        assert_eq!(flow.base.metrics.u_payload_bytes, 1460);
+        assert_eq!(flow.base.metrics.u_payload_pkts, 1);
+        assert_eq!(flow.base.tcp.u_seq, 2460);
+        assert_eq!(flow.base.tcp.u_rtx, 0);
+
+        // 2. Next contiguous segment (seq = 2460, 1460B payload) also truncated at snaplen = 256:
+        //    must NOT trigger a false retransmission!
+        let full2 =
+            build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 2460, 1, 0x18, &payload_1460);
+        let meta2 = SnaplenMeta {
+            ts: Timestamp(2),
+            caplen: 256,
+            origlen: 1514,
+            raw: &full2[..256],
+        };
+        let pkt2 = Packet::from_bytes(meta2.data(), LinkType::Ethernet, ParseMode::Innermost)
+            .unwrap();
+        flow.update(&meta2, &pkt2);
+
+        assert_eq!(flow.base.metrics.u_bytes, 3028);
+        assert_eq!(flow.base.metrics.u_payload_bytes, 2920);
+        assert_eq!(flow.base.tcp.u_seq, 3920);
+        assert_eq!(flow.base.tcp.u_rtx, 0);
+
+        // 3. True retransmission of seq = 2460 truncated at snaplen = 256 -> u_rtx == 1
+        flow.update(
+            &SnaplenMeta {
+                ts: Timestamp(3),
+                caplen: 256,
+                origlen: 1514,
+                raw: &full2[..256],
+            },
+            &pkt2,
+        );
+        assert_eq!(flow.base.tcp.u_rtx, 1);
+
+        // 4. Segment with 12B TCP options (data_offset = 8 -> 32B TCP header, 1448B payload on 1514B frame)
+        let mut opt_frame = Vec::with_capacity(256);
+        opt_frame.extend_from_slice(&full1[..34]); // Eth(14) + IPv4(20, total_length=1500)
+        opt_frame.extend_from_slice(&full1[34..54]); // TCP fixed 20B
+        opt_frame[46] = 0x80; // TCP data_offset = 8 (32 bytes)
+        opt_frame.extend_from_slice(&[0x01, 0x01, 0x08, 0x0a, 0, 0, 0, 1, 0, 0, 0, 2]); // 12B NOP+TS
+        opt_frame.resize(256, 0x42);
+        let meta_opt = SnaplenMeta {
+            ts: Timestamp(4),
+            caplen: 256,
+            origlen: 1514,
+            raw: &opt_frame,
+        };
+        let pkt_opt =
+            Packet::from_bytes(meta_opt.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt_opt.wire_payload_len(&meta_opt), 1448);
+    }
+
+    #[test]
+    fn test_snaplen_truncated_padded_pure_tcp_ack() {
+        let mut vni = VniMapper::default();
+        let clt_ip = [10, 0, 0, 1];
+        let srv_ip = [10, 0, 0, 2];
+
+        // 1. Seed flow with initial data packet (seq=1000, len=10 -> u_seq=1010)
+        let init = build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 1000, 1, 0x18, b"0123456789");
+        let init_pkt =
+            Packet::from_bytes(&init, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        let tuple = TupleV4::new(&init_pkt, &mut vni).unwrap();
+        let mut flow: FlowIpV4<()> = Flow::new(Timestamp(1), tuple, &init_pkt);
+        flow.update(
+            &DummyMeta {
+                ts: Timestamp(1),
+                raw: &init,
+            },
+            &init_pkt,
+        );
+        assert_eq!(flow.base.tcp.u_seq, 1010);
+
+        // 2. Minimum 60B Ethernet-padded pure TCP ACK (ipv4.total_length = 40, 54B headers + 6B L2 padding)
+        //    truncated at snaplen = 54 (origlen = 60, caplen = 54)
+        let mut ack_60 = build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 1010, 500, 0x10, &[]);
+        assert_eq!(ack_60.len(), 54);
+        ack_60.extend_from_slice(&[0u8; 6]); // 6B Ethernet L2 padding -> 60B on wire
+
+        let meta_ack = SnaplenMeta {
+            ts: Timestamp(2),
+            caplen: 54,
+            origlen: 60,
+            raw: &ack_60[..54],
+        };
+        let pkt_ack =
+            Packet::from_bytes(meta_ack.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt_ack.wire_payload_len(&meta_ack), 0);
+
+        flow.update(&meta_ack, &pkt_ack);
+        assert_eq!(flow.base.metrics.u_bytes, (init.len() + 60) as u64);
+        assert_eq!(flow.base.metrics.u_payload_bytes, 10);
+        assert_eq!(flow.base.metrics.u_payload_pkts, 1);
+        assert_eq!(flow.base.tcp.u_seq, 1010);
+        assert_eq!(flow.base.tcp.u_rtx, 0);
+    }
+
+    #[test]
+    fn test_snaplen_forged_headers_clamped_to_physical_wire_len() {
+        let mut vni = VniMapper::default();
+        let clt_ip = [10, 0, 0, 1];
+        let srv_ip = [10, 0, 0, 2];
+
+        // 1. Forged ipv4.total_length = 5000 on a 100B wire packet truncated at snaplen = 64 (54B headers -> 46B payload)
+        let mut forged_tcp =
+            build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 1000, 1, 0x18, &[0xAA; 46]);
+        assert_eq!(forged_tcp.len(), 100);
+        forged_tcp[16..18].copy_from_slice(&5000u16.to_be_bytes()); // forged IPv4 total_length = 5000
+
+        let meta = SnaplenMeta {
+            ts: Timestamp(1),
+            caplen: 64,
+            origlen: 100,
+            raw: &forged_tcp[..64],
+        };
+        let pkt =
+            Packet::from_bytes(meta.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt.wire_payload_len(&meta), 46);
+
+        let tuple = TupleV4::new(&pkt, &mut vni).unwrap();
+        let mut flow: FlowIpV4<()> = Flow::new(Timestamp(1), tuple, &pkt);
+        flow.update(&meta, &pkt);
+        assert_eq!(flow.base.metrics.u_bytes, 100);
+        assert_eq!(flow.base.metrics.u_payload_bytes, 46);
+
+        // 2. UDP packet where udp.length (28 -> 20B payload) is smaller than ipv4.total_length (86)
+        let mut udp_buf = vec![0u8; 64];
+        udp_buf[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        udp_buf[14] = 0x45;
+        udp_buf[16..18].copy_from_slice(&86u16.to_be_bytes());
+        udp_buf[22] = 64;
+        udp_buf[23] = 17; // UDP
+        udp_buf[26..30].copy_from_slice(&clt_ip);
+        udp_buf[30..34].copy_from_slice(&srv_ip);
+        udp_buf[34..36].copy_from_slice(&50000u16.to_be_bytes());
+        udp_buf[36..38].copy_from_slice(&53u16.to_be_bytes());
+        udp_buf[38..40].copy_from_slice(&28u16.to_be_bytes()); // 8B UDP hdr + 20B UDP payload
+        let meta_udp = SnaplenMeta {
+            ts: Timestamp(2),
+            caplen: 64,
+            origlen: 100,
+            raw: &udp_buf,
+        };
+        let pkt_udp =
+            Packet::from_bytes(meta_udp.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt_udp.wire_payload_len(&meta_udp), 20);
+    }
+
+    #[test]
+    fn test_snaplen_tso_superframe_ipv6_and_broken_origlen() {
+        let mut vni = VniMapper::default();
+        let clt_ip = [10, 0, 0, 1];
+        let srv_ip = [10, 0, 0, 2];
+
+        // 1. TSO super-frame: origlen = 8246, caplen = 256, ipv4.total_length = 0 (54B headers + 8192B payload)
+        let mut tso =
+            build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 1000, 1, 0x18, &[0x55; 202]);
+        assert_eq!(tso.len(), 256);
+        tso[16..18].copy_from_slice(&0u16.to_be_bytes()); // ipv4.total_length = 0 (TSO)
+
+        let meta_tso = SnaplenMeta {
+            ts: Timestamp(1),
+            caplen: 256,
+            origlen: 8246,
+            raw: &tso,
+        };
+        let pkt_tso =
+            Packet::from_bytes(meta_tso.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt_tso.wire_payload_len(&meta_tso), 8192);
+
+        let tuple = TupleV4::new(&pkt_tso, &mut vni).unwrap();
+        let mut flow: FlowIpV4<()> = Flow::new(Timestamp(1), tuple, &pkt_tso);
+        flow.update(&meta_tso, &pkt_tso);
+        assert_eq!(flow.base.metrics.u_bytes, 8246);
+        assert_eq!(flow.base.metrics.u_payload_bytes, 8192);
+        assert_eq!(flow.base.tcp.u_seq, 9192);
+
+        // 2. IPv6 TCP frame (14B Eth + 40B IPv6 [payload_len=1460] + 20B TCP + 1440B payload = 1514B) truncated at 128B
+        let mut v6 = vec![0u8; 128];
+        v6[12..14].copy_from_slice(&0x86DDu16.to_be_bytes());
+        v6[14] = 0x60;
+        v6[18..20].copy_from_slice(&1460u16.to_be_bytes()); // IPv6 payload_length = 1460
+        v6[20] = 6; // Next Header = TCP
+        v6[21] = 64;
+        v6[54..56].copy_from_slice(&50000u16.to_be_bytes());
+        v6[56..58].copy_from_slice(&443u16.to_be_bytes());
+        v6[66] = 0x50; // TCP data_offset = 5 (20B)
+        v6[67] = 0x18;
+        let meta_v6 = SnaplenMeta {
+            ts: Timestamp(2),
+            caplen: 128,
+            origlen: 1514,
+            raw: &v6,
+        };
+        let pkt_v6 =
+            Packet::from_bytes(meta_v6.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt_v6.wire_payload_len(&meta_v6), 1440);
+
+        // 3. Broken synthetic caller passing origlen < caplen (origlen = 0, caplen = 74)
+        let full_small =
+            build_tcp_ipv4_with_seq(clt_ip, srv_ip, 50000, 443, 1000, 1, 0x18, &[0x11; 20]);
+        assert_eq!(full_small.len(), 74);
+        let broken_meta = SnaplenMeta {
+            ts: Timestamp(3),
+            caplen: 74,
+            origlen: 0,
+            raw: &full_small,
+        };
+        assert_eq!(broken_meta.wire_len(), 74);
+        let pkt_small =
+            Packet::from_bytes(broken_meta.data(), LinkType::Ethernet, ParseMode::Innermost)
+                .unwrap();
+        assert_eq!(pkt_small.wire_payload_len(&broken_meta), 20);
     }
 }

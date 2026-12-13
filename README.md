@@ -56,7 +56,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-packet-strata = "0.7.0"
+packet-strata = "0.7.1"
 ```
 
 Zero-copy innermost packet parsing (with automatic detunneling) and layer-by-layer header iteration:
