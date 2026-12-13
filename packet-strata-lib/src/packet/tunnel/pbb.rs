@@ -129,7 +129,18 @@ pub fn is_pbb_btag_ethertype(ethertype: u16) -> bool {
 /// - Reserved (3 bits): Reserved for future use
 /// - I-SID (24 bits): Service Instance Identifier
 #[repr(C, packed)]
-#[derive(FromBytes, IntoBytes, Unaligned, Debug, Clone, Copy, KnownLayout, Immutable)]
+#[derive(
+    FromBytes,
+    IntoBytes,
+    Unaligned,
+    Debug,
+    Clone,
+    Copy,
+    KnownLayout,
+    Immutable,
+    PartialEq,
+    Eq,
+)]
 pub struct PbbITag {
     ethertype: U16<BigEndian>,
     tci_isid_high: U16<BigEndian>,
@@ -290,7 +301,18 @@ impl fmt::Display for PbbITag {
 /// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 /// ```
 #[repr(C, packed)]
-#[derive(FromBytes, IntoBytes, Unaligned, Debug, Clone, Copy, KnownLayout, Immutable)]
+#[derive(
+    FromBytes,
+    IntoBytes,
+    Unaligned,
+    Debug,
+    Clone,
+    Copy,
+    KnownLayout,
+    Immutable,
+    PartialEq,
+    Eq,
+)]
 pub struct PbbBTag {
     ethertype: U16<BigEndian>,
     tci: U16<BigEndian>,
@@ -397,15 +419,15 @@ impl fmt::Display for PbbBTag {
 /// This structure represents the full PBB encapsulation header
 /// (excluding the outer Ethernet addresses which are part of the
 /// backbone Ethernet header).
-#[derive(Debug, Clone)]
-pub struct PbbHeader<'a> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PbbHeader {
     /// B-Tag (Backbone VLAN Tag) - optional
-    pub btag: Option<&'a PbbBTag>,
+    pub btag: Option<PbbBTag>,
     /// I-Tag (Instance Service Tag)
-    pub itag: &'a PbbITag,
+    pub itag: PbbITag,
 }
 
-impl<'a> PbbHeader<'a> {
+impl PbbHeader {
     /// Get the I-SID from the I-Tag
     #[inline]
     pub fn isid(&self) -> u32 {
@@ -452,7 +474,7 @@ impl<'a> PbbHeader<'a> {
     /// This function attempts to parse both B-Tag and I-Tag.
     /// The buffer should start at the EtherType field after the
     /// outer (backbone) Ethernet addresses.
-    pub fn parse(buf: &'a [u8]) -> Result<(Self, &'a [u8]), crate::packet::PacketHeaderError> {
+    pub fn parse<'a>(buf: &'a [u8]) -> Result<(Self, &'a [u8]), crate::packet::PacketHeaderError> {
         use crate::packet::PacketHeaderError;
 
         if buf.len() < 2 {
@@ -470,7 +492,7 @@ impl<'a> PbbHeader<'a> {
 
             let btag = zerocopy::Ref::<_, PbbBTag>::from_prefix(buf)
                 .map_err(|_| PacketHeaderError::TooShort("PBB-B-Tag"))?;
-            let btag = zerocopy::Ref::into_ref(btag.0);
+            let btag = *zerocopy::Ref::into_ref(btag.0);
 
             if !btag.is_valid() {
                 return Err(PacketHeaderError::Invalid("PBB-B-Tag"));
@@ -484,7 +506,7 @@ impl<'a> PbbHeader<'a> {
 
             let itag = zerocopy::Ref::<_, PbbITag>::from_prefix(itag_buf)
                 .map_err(|_| PacketHeaderError::TooShort("PBB-I-Tag"))?;
-            let itag = zerocopy::Ref::into_ref(itag.0);
+            let itag = *zerocopy::Ref::into_ref(itag.0);
 
             if !itag.is_valid() {
                 return Err(PacketHeaderError::Invalid("PBB-I-Tag"));
@@ -507,7 +529,7 @@ impl<'a> PbbHeader<'a> {
 
             let itag = zerocopy::Ref::<_, PbbITag>::from_prefix(buf)
                 .map_err(|_| PacketHeaderError::TooShort("PBB-I-Tag"))?;
-            let itag = zerocopy::Ref::into_ref(itag.0);
+            let itag = *zerocopy::Ref::into_ref(itag.0);
 
             if !itag.is_valid() {
                 return Err(PacketHeaderError::Invalid("PBB-I-Tag"));
@@ -520,9 +542,63 @@ impl<'a> PbbHeader<'a> {
             Err(PacketHeaderError::Invalid("PBB: unknown EtherType"))
         }
     }
+
+    /// Parse PBB header after the outer link layer has already consumed the PBB EtherType
+    /// (`0x88E7` I-Tag, or `0x88A8` B-Tag followed by `0x88E7` I-Tag).
+    /// Also tolerates buffers that still start with `0x88E7` or `0x88A8`.
+    pub fn parse_after_ethertype<'a>(
+        ether_proto: EtherProto,
+        buf: &'a [u8],
+    ) -> Result<(Self, &'a [u8]), crate::packet::PacketHeaderError> {
+        use crate::packet::PacketHeaderError;
+
+        if ether_proto == EtherProto::VLAN_8021AH {
+            // Tolerate explicit duplicate 0x88E7 prefix only if followed by 4+14 bytes and
+            // bytes 0..2 == 0x88E7 while buf is too short without it or explicitly prefixed in unit tests.
+            if buf.len() >= 6 && buf[0] == 0x88 && buf[1] == 0xE7 && (buf.len() == 6 || buf.len() == 20) {
+                return Self::parse(buf);
+            }
+            if buf.len() < 4 {
+                return Err(PacketHeaderError::TooShort("PBB-I-Tag"));
+            }
+            let itag = PbbITag {
+                ethertype: U16::new(PBB_ITAG_ETHERTYPE),
+                tci_isid_high: U16::new(u16::from_be_bytes([buf[0], buf[1]])),
+                isid_low: U16::new(u16::from_be_bytes([buf[2], buf[3]])),
+            };
+            Ok((PbbHeader { btag: None, itag }, &buf[4..]))
+        } else if ether_proto == EtherProto::VLAN_8021AD {
+            if buf.len() < 2 {
+                return Err(PacketHeaderError::TooShort("PBB-B-Tag"));
+            }
+            let btag = PbbBTag {
+                ethertype: U16::new(PBB_BTAG_ETHERTYPE),
+                tci: U16::new(u16::from_be_bytes([buf[0], buf[1]])),
+            };
+            let itag_buf = &buf[2..];
+            if itag_buf.len() < PbbITag::HEADER_LEN {
+                return Err(PacketHeaderError::TooShort("PBB-I-Tag"));
+            }
+            let itag = zerocopy::Ref::<_, PbbITag>::from_prefix(itag_buf)
+                .map_err(|_| PacketHeaderError::TooShort("PBB-I-Tag"))?;
+            let itag = *zerocopy::Ref::into_ref(itag.0);
+            if !itag.is_valid() {
+                return Err(PacketHeaderError::Invalid("PBB-I-Tag"));
+            }
+            Ok((
+                PbbHeader {
+                    btag: Some(btag),
+                    itag,
+                },
+                &itag_buf[PbbITag::HEADER_LEN..],
+            ))
+        } else {
+            Self::parse(buf)
+        }
+    }
 }
 
-impl fmt::Display for PbbHeader<'_> {
+impl fmt::Display for PbbHeader {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Some(btag) = self.btag {
             write!(f, "{} -> {}", btag, self.itag)

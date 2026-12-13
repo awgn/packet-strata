@@ -292,13 +292,14 @@ impl<'a> Packet<'a> {
             let (tcp, rest) = TcpHeader::from_bytes(remaining)?;
             if mode != ParseMode::Outermost
                 && (is_stt_port(tcp.dst_port()) || is_stt_port(tcp.src_port()))
+                && SttPacket::parse(remaining).is_some()
             {
                 return Self::from_bytes_tunnel(
                     link,
                     Some(net),
                     Some(TransportLayer::Tcp(tcp)),
                     NextLayer::Tunnel(TunnelType::Stt),
-                    rest,
+                    remaining,
                     mode,
                 );
             }
@@ -562,11 +563,23 @@ impl<'a> Packet<'a> {
                             }
                         }
                         NetworkResult::Mpls(mpls, next, rest) => {
-                            network = Some(NetworkLayer::Mpls(mpls));
-                            // In Outermost mode, stop after MPLS
+                            // In Outermost mode, stop after MPLS and keep it as network layer
                             if mode == ParseMode::Outermost {
+                                network = Some(NetworkLayer::Mpls(mpls));
                                 next_layer = NextLayer::Done;
                             } else {
+                                let mpls_tunnel = if let Some(outer) = outer_ip_for_tunnel.take() {
+                                    NetworkTunnelLayer::new(outer, TunnelLayer::Mpls(mpls.clone()))
+                                } else {
+                                    NetworkTunnelLayer::new_l2(TunnelLayer::Mpls(mpls.clone()))
+                                };
+                                tunnel.push(mpls_tunnel);
+                                if matches!(next, NextLayer::Done) {
+                                    network = Some(NetworkLayer::Mpls(mpls));
+                                } else {
+                                    network = None;
+                                    transport = None;
+                                }
                                 next_layer = next;
                             }
                             remaining = rest;
@@ -784,7 +797,7 @@ impl<'a> Packet<'a> {
             EtherProto::VLAN_8021AH | EtherProto::VLAN_8021AD => {
                 // PBB (Provider Backbone Bridge / MAC-in-MAC)
                 Ok(NetworkResult::Tunnel(
-                    NextLayer::Tunnel(TunnelType::Pbb),
+                    NextLayer::Tunnel(TunnelType::Pbb(ether_proto)),
                     buf,
                 ))
             }
@@ -833,11 +846,13 @@ impl<'a> Packet<'a> {
                 let dst_port = tcp.dst_port();
 
                 // Check for STT tunnel (TCP port 7471)
-                if is_stt_port(dst_port) || is_stt_port(src_port) {
+                if (is_stt_port(dst_port) || is_stt_port(src_port))
+                    && SttPacket::parse(buf).is_some()
+                {
                     Ok(TransportResult::Transport(
                         TransportLayer::Tcp(tcp),
                         NextLayer::Tunnel(TunnelType::Stt),
-                        rest,
+                        buf,
                     ))
                 } else {
                     Ok(TransportResult::Transport(
@@ -975,11 +990,11 @@ impl<'a> Packet<'a> {
                 Ok((TunnelLayer::Gre(gre), next, rest))
             }
             TunnelType::Mpls => {
-                // MPLS is handled in parse_network via NetworkResult::Mpls
-                // This should not be reached, but handle it gracefully
-                Err(PacketHeaderError::Other(
-                    "MPLS should be handled in network layer",
-                ))
+                // MPLS over UDP (RFC 7510, UDP port 6635)
+                let (mpls_stack, payload) = MplsLabelStack::parse(buf)
+                    .ok_or(PacketHeaderError::TooShort("MPLS"))?;
+                let next = detect_mpls_inner_protocol(payload).unwrap_or(NextLayer::Done);
+                Ok((TunnelLayer::Mpls(mpls_stack), next, payload))
             }
             TunnelType::Teredo => {
                 let teredo = TeredoPacket::parse(buf)?;
@@ -1029,13 +1044,8 @@ impl<'a> Packet<'a> {
             }
             TunnelType::L2tpv3 => {
                 let (l2tpv3, rest) = L2tpv3SessionHeader::parse_with_cookie_len(buf, 0)?;
-                let next = if !rest.is_empty() {
-                    let first_byte = rest[0];
-                    if first_byte == 0x00 || (first_byte & 0xF0) == 0x00 {
-                        NextLayer::Link(LinkType::Ethernet)
-                    } else {
-                        NextLayer::Done
-                    }
+                let next = if l2tpv3.session_id() != 0 && rest.len() >= 14 {
+                    NextLayer::Link(LinkType::Ethernet)
                 } else {
                     NextLayer::Done
                 };
@@ -1058,8 +1068,8 @@ impl<'a> Packet<'a> {
                     rest,
                 ))
             }
-            TunnelType::Pbb => {
-                let (pbb, rest) = PbbHeader::parse(buf)?;
+            TunnelType::Pbb(ether_proto) => {
+                let (pbb, rest) = PbbHeader::parse_after_ethertype(ether_proto, buf)?;
                 Ok((
                     TunnelLayer::Pbb(pbb),
                     NextLayer::Link(LinkType::Ethernet),

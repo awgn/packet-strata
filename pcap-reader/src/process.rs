@@ -195,11 +195,16 @@ fn record_full_packet_stats(packet: &Packet<'_>, local_stats: &mut LocalStats) {
     }
 
     // Update stats for network layer
+    let has_mpls_tunnel = packet
+        .tunnels()
+        .iter()
+        .any(|t| matches!(t.tunnel, TunnelLayer::Mpls(_)));
     if let Some(network) = packet.network() {
         match network {
             NetworkLayer::Ipv4(_) => local_stats.ipv4 += 1,
             NetworkLayer::Ipv6(_) => local_stats.ipv6 += 1,
-            NetworkLayer::Mpls(_) => local_stats.mpls += 1,
+            NetworkLayer::Mpls(_) if !has_mpls_tunnel => local_stats.mpls += 1,
+            NetworkLayer::Mpls(_) => {}
         }
     }
 
@@ -220,6 +225,7 @@ fn record_full_packet_stats(packet: &Packet<'_>, local_stats: &mut LocalStats) {
             TunnelLayer::Vxlan(_) => local_stats.vxlan += 1,
             TunnelLayer::Geneve(_) => local_stats.geneve += 1,
             TunnelLayer::Gre(_) => local_stats.gre += 1,
+            TunnelLayer::Mpls(_) => local_stats.mpls += 1,
             TunnelLayer::Nvgre(_) => local_stats.nvgre += 1,
             TunnelLayer::Teredo(_) => local_stats.teredo += 1,
             TunnelLayer::Gtpv1(_) => local_stats.gtpv1 += 1,

@@ -594,7 +594,7 @@ impl<'a> PacketIter<'a> {
             EtherProto::VLAN_8021AH | EtherProto::VLAN_8021AD => {
                 // PBB (Provider Backbone Bridge / MAC-in-MAC)
                 // 0x88E7 = I-Tag (802.1ah), 0x88A8 = B-Tag (802.1ad)
-                self.parse_tunnel(TunnelType::Pbb)
+                self.parse_tunnel(TunnelType::Pbb(ether_proto))
             }
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
                 // PPPoE Discovery (0x8863) or Session (0x8864)
@@ -630,13 +630,17 @@ impl<'a> PacketIter<'a> {
                     let dst_port = tcp.dst_port();
 
                     // Check for STT tunnel (TCP port 7471)
-                    if is_stt_port(dst_port) || is_stt_port(src_port) {
+                    // STT reuses the 20-byte pseudo-TCP header as part of SttPacket,
+                    // so keep `self.remaining` at the TCP header when SttPacket::parse succeeds.
+                    if (is_stt_port(dst_port) || is_stt_port(src_port))
+                        && SttPacket::parse(self.remaining).is_some()
+                    {
                         self.next_layer = NextLayer::Tunnel(TunnelType::Stt);
                     } else {
+                        self.remaining = rest;
                         self.next_layer = NextLayer::Done;
                     }
 
-                    self.remaining = rest;
                     Some(Ok(Header::Tcp(tcp)))
                 }
                 Err(e) => {
@@ -891,17 +895,10 @@ impl<'a> PacketIter<'a> {
                 match L2tpv3SessionHeader::parse_with_cookie_len(self.remaining, 0) {
                     Ok((l2tpv3, rest)) => {
                         self.remaining = rest;
-                        // L2TPv3 can encapsulate various L2 protocols
-                        // Most commonly Ethernet
-                        if !rest.is_empty() {
-                            // Try to detect inner protocol from first nibble
-                            let first_byte = rest[0];
-                            if first_byte == 0x00 || (first_byte & 0xF0) == 0x00 {
-                                // Likely Ethernet (starts with destination MAC)
-                                self.next_layer = NextLayer::Link(LinkType::Ethernet);
-                            } else {
-                                self.next_layer = NextLayer::Done;
-                            }
+                        // Session ID 0 on IP proto 115 indicates an L2TPv3 control message;
+                        // non-zero Session ID carries an L2 frame (most commonly Ethernet, 14+ bytes).
+                        if l2tpv3.session_id() != 0 && rest.len() >= 14 {
+                            self.next_layer = NextLayer::Link(LinkType::Ethernet);
                         } else {
                             self.next_layer = NextLayer::Done;
                         }
@@ -941,9 +938,9 @@ impl<'a> PacketIter<'a> {
                     Some(Err(e))
                 }
             },
-            TunnelType::Pbb => {
-                // Parse PBB (Provider Backbone Bridge) header
-                match PbbHeader::parse(self.remaining) {
+            TunnelType::Pbb(ether_proto) => {
+                // Parse PBB (Provider Backbone Bridge) header after link EtherType
+                match PbbHeader::parse_after_ethertype(ether_proto, self.remaining) {
                     Ok((pbb, rest)) => {
                         self.remaining = rest;
                         // PBB encapsulates customer Ethernet frames
@@ -2253,14 +2250,13 @@ mod tests {
     fn test_pbb_tunnel_detection() {
         let mut packet = Vec::new();
 
-        // Ethernet header (14 bytes) - Backbone addresses
+        // Ethernet header (14 bytes) - Backbone addresses + I-Tag EtherType 0x88E7
         packet.extend_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]); // B-DA
         packet.extend_from_slice(&[0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb]); // B-SA
         packet.extend_from_slice(&[0x88, 0xE7]); // EtherType: PBB I-Tag (802.1ah)
 
-        // I-Tag (6 bytes)
-        packet.extend_from_slice(&[0x88, 0xE7]); // EtherType in I-Tag
-        packet.extend_from_slice(&[0x00, 0x00, 0x01, 0x00]); // TCI + I-SID
+        // I-Tag body (4 bytes: TCI + 24-bit I-SID)
+        packet.extend_from_slice(&[0x00, 0x00, 0x01, 0x00]); // TCI + I-SID = 256
 
         // Inner Ethernet (customer frame - 14 bytes)
         packet.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]); // C-DA
@@ -2305,27 +2301,16 @@ mod tests {
         packet.extend_from_slice(&[10, 0, 0, 1]); // Src IP
         packet.extend_from_slice(&[10, 0, 0, 2]); // Dst IP
 
-        // TCP header (20 bytes) - pointing to STT port 7471
-        packet.extend_from_slice(&12345u16.to_be_bytes()); // Src port
+        // STT pseudo-TCP header (20 bytes) - pointing to STT port 7471
+        packet.extend_from_slice(&12345u16.to_be_bytes()); // Src port (Stream ID)
         packet.extend_from_slice(&7471u16.to_be_bytes()); // Dst port: STT
-        packet.extend_from_slice(&[0x00, 0x00, 0x00, 0x01]); // Seq num
-        packet.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // Ack num
+        packet.extend_from_slice(&[0x00, 0x34, 0x00, 0x00]); // Seq (total len + frag offset)
+        packet.extend_from_slice(&[0x00, 0x34, 0x00, 0x01]); // Ack (total len + fragment ID)
         packet.push(0x50); // Data offset (5 << 4)
-        packet.push(0x02); // Flags (SYN)
+        packet.push(0x18); // Flags (PSH, ACK)
         packet.extend_from_slice(&[0x00, 0x00]); // Window
         packet.extend_from_slice(&[0x00, 0x00]); // Checksum
         packet.extend_from_slice(&[0x00, 0x00]); // Urgent pointer
-
-        // STT TCP-like header (20 bytes)
-        packet.extend_from_slice(&0u16.to_be_bytes()); // Src port (unused)
-        packet.extend_from_slice(&0u16.to_be_bytes()); // Dst port (unused)
-        packet.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // Seq (total len + frag offset)
-        packet.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // Ack (fragment ID)
-        packet.push(0x50); // Data offset
-        packet.push(0x00); // Flags
-        packet.extend_from_slice(&[0x00, 0x00]); // Window
-        packet.extend_from_slice(&[0x00, 0x00]); // Checksum
-        packet.extend_from_slice(&[0x00, 0x00]); // Urgent
 
         // STT Frame Header (18 bytes)
         packet.push(0x00); // Version

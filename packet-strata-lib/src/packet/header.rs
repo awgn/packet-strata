@@ -133,7 +133,7 @@ pub enum Header<'a> {
     Nvgre(&'a NvgreHeader),
 
     /// PBB header (Provider Backbone Bridge / MAC-in-MAC)
-    Pbb(PbbHeader<'a>),
+    Pbb(PbbHeader),
 
     /// STT packet (Stateless Transport Tunneling)
     Stt(SttPacket<'a>),
@@ -640,6 +640,7 @@ pub enum TunnelLayer<'a> {
     Vxlan(&'a VxlanHeader),
     Geneve(GeneveHeaderOpt<'a>),
     Gre(GreHeaderOpt<'a>),
+    Mpls(MplsLabelStack<'a>),
     Teredo(Box<TeredoPacket<'a>>),
     Gtpv1(Gtpv1HeaderOpt<'a>),
     Gtpv2(Gtpv2HeaderOpt<'a>),
@@ -647,7 +648,7 @@ pub enum TunnelLayer<'a> {
     L2tpv3(L2tpv3SessionHeaderCookie<'a>),
     EtherIp(&'a EtherIpHeader),
     Nvgre(&'a NvgreHeader),
-    Pbb(PbbHeader<'a>),
+    Pbb(PbbHeader),
     Stt(SttPacket<'a>),
     Pptp(PptpGreHeaderOpt<'a>),
     Pppoe(&'a PppoeHeader),
@@ -744,6 +745,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::Vxlan(h) => write!(f, "{}", h),
             TunnelLayer::Geneve(h) => write!(f, "{}", h),
             TunnelLayer::Gre(h) => write!(f, "{}", h),
+            TunnelLayer::Mpls(h) => write!(f, "{}", h),
             TunnelLayer::Teredo(h) => write!(f, "{}", h),
             TunnelLayer::Gtpv1(h) => write!(f, "{}", h),
             TunnelLayer::Gtpv2(h) => write!(f, "{}", h),

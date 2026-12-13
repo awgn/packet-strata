@@ -378,6 +378,11 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                 key: gre.key(),
                 endpoints,
             }),
+            TunnelLayer::Mpls(stack) => stack
+                .iter()
+                .next()
+                .map(|lbl| VniLayer::Mpls { label: lbl.label() })
+                .ok_or(()),
             TunnelLayer::Teredo(_teredo) => endpoints
                 .ok_or(())
                 .map(|endpoints| VniLayer::Teredo { endpoints }),
@@ -522,6 +527,12 @@ impl TryFrom<&Packet<'_>> for SmallVec<[VniLayer; 4]> {
 
         // Process each tunnel layer
         for network_tunnel in packet.tunnels() {
+            if let TunnelLayer::Mpls(stack) = network_tunnel.tunnel() {
+                for lbl in stack.iter() {
+                    vni_stack.push(VniLayer::Mpls { label: lbl.label() });
+                }
+                continue;
+            }
             // Try to convert NetworkTunnelLayer to VniLayer
             match VniLayer::try_from(network_tunnel) {
                 Ok(vni_layer) => vni_stack.push(vni_layer),

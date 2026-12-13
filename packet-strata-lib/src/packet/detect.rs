@@ -56,7 +56,7 @@ pub(crate) enum TunnelType {
     /// NVGRE tunnel (detected from GRE with TEB protocol and key)
     Nvgre,
     /// PBB tunnel (detected from EtherType 0x88E7 I-Tag or 0x88A8 B-Tag)
-    Pbb,
+    Pbb(EtherProto),
     /// STT tunnel (detected from TCP port 7471)
     Stt,
     /// PPTP tunnel (detected from GRE version 1)
@@ -114,6 +114,13 @@ pub(crate) fn detect_udp_tunnel(
     // Check source port for L2TP (can be either direction)
     if src_port == L2TP_PORT {
         return Some(TunnelType::L2tpv2);
+    }
+
+    // Check source port for GTP control/user responses (e.g. GTPv1-C / GTPv2-C from 2123)
+    if matches!(src_port, GTPV1_C_PORT | GTPV1_U_PORT | 3386) {
+        if let Some(gtp_type) = detect_gtp_version(payload) {
+            return Some(gtp_type);
+        }
     }
 
     None
