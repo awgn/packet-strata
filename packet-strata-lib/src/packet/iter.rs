@@ -132,6 +132,7 @@ use super::tunnel::geneve::GeneveHeader;
 use super::tunnel::gre::GreHeader;
 use super::tunnel::gtpv1::Gtpv1Header;
 use super::tunnel::gtpv2::Gtpv2Header;
+use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2Header, L2tpv3SessionHeader};
 use super::tunnel::mpls::MplsLabelStack;
@@ -1032,6 +1033,21 @@ impl<'a> PacketIter<'a> {
                         }
                     };
                     Some(Ok(Header::Tzsp(tzsp)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::HpErm => match HpErmHeader::from_bytes(self.remaining) {
+                Ok((erm, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = if rest.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        NextLayer::Link(LinkType::Ethernet)
+                    };
+                    Some(Ok(Header::HpErm(erm)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

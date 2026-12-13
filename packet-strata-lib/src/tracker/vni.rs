@@ -219,6 +219,15 @@ pub enum VniLayer {
         encap_protocol: u16,
         endpoints: [IpAddr; 2],
     },
+
+    /// HP ProCurve / ArubaOS-Switch Encapsulated Remote Mirroring (`UDP 7932`)
+    ///
+    /// Contains mirrored VLAN ID, `is_tagged` indicator, and tunnel endpoints.
+    HpErm {
+        vlan: u16,
+        is_tagged: bool,
+        endpoints: [IpAddr; 2],
+    },
 }
 
 impl fmt::Display for VniLayer {
@@ -370,6 +379,17 @@ impl fmt::Display for VniLayer {
                     encap_protocol, endpoints[0], endpoints[1]
                 )
             }
+            Self::HpErm {
+                vlan,
+                is_tagged,
+                endpoints,
+            } => {
+                write!(
+                    f,
+                    "hp-erm(vlan:{} tagged:{} {}↔{})",
+                    vlan, is_tagged, endpoints[0], endpoints[1]
+                )
+            }
         }
     }
 }
@@ -511,6 +531,11 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
             }),
             TunnelLayer::Tzsp(tzsp) => endpoints.ok_or(()).map(|endpoints| VniLayer::Tzsp {
                 encap_protocol: tzsp.encap_protocol(),
+                endpoints,
+            }),
+            TunnelLayer::HpErm(erm) => endpoints.ok_or(()).map(|endpoints| VniLayer::HpErm {
+                vlan: erm.vlan(),
+                is_tagged: erm.is_tagged(),
                 endpoints,
             }),
             TunnelLayer::Ipip(ipip) => {

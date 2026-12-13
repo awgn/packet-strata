@@ -29,6 +29,7 @@ use crate::packet::{
         gre::GreHeader,
         gtpv1::Gtpv1Header,
         gtpv2::Gtpv2Header,
+        hp_erm::HpErmHeader,
         ipip::IpipTunnel,
         l2tp::{L2tpv2Header, L2tpv3SessionHeader},
         mpls::MplsLabelStack,
@@ -1161,6 +1162,15 @@ impl<'a> Packet<'a> {
                     }
                 };
                 Ok((TunnelLayer::Tzsp(tzsp), next, rest))
+            }
+            TunnelType::HpErm => {
+                let (erm, rest) = HpErmHeader::from_bytes(buf)?;
+                let next = if rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    NextLayer::Link(LinkType::Ethernet)
+                };
+                Ok((TunnelLayer::HpErm(erm), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

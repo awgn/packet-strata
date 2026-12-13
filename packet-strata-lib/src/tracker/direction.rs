@@ -199,6 +199,7 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     6379,  // Redis
     6443,  // Kubernetes API Server
     6650,  // Apache Pulsar
+    7932,  // HP ERM (Remote Mirroring)
     8000,  // HTTP Alt
     8008,  // HTTP Alt
     8080,  // HTTP Proxy / Alt

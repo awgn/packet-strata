@@ -24,6 +24,7 @@ use super::tunnel::geneve::GeneveHeaderOpt;
 use super::tunnel::gre::GreHeaderOpt;
 use super::tunnel::gtpv1::Gtpv1HeaderOpt;
 use super::tunnel::gtpv2::Gtpv2HeaderOpt;
+use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2HeaderOpt, L2tpv3SessionHeaderCookie};
 use super::tunnel::mpls::MplsLabelStack;
@@ -140,6 +141,9 @@ pub enum Header<'a> {
     /// TZSP (TaZmen Sniffer Protocol) header
     Tzsp(TzspHeaderOpt<'a>),
 
+    /// HP Encapsulated Remote Mirroring (HP ERM) header
+    HpErm(&'a HpErmHeader),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -201,6 +205,7 @@ impl<'a> Header<'a> {
             Header::EtherIp(_) => "EtherIP",
             Header::Erspan(_) => "ERSPAN",
             Header::Tzsp(_) => "TZSP",
+            Header::HpErm(_) => "HP-ERM",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -250,6 +255,7 @@ impl<'a> Header<'a> {
                 | Header::EtherIp(_)
                 | Header::Erspan(_)
                 | Header::Tzsp(_)
+                | Header::HpErm(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -294,6 +300,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::EtherIp(h) => f.debug_tuple("EtherIp").field(h).finish(),
             Header::Erspan(h) => f.debug_tuple("Erspan").field(h).finish(),
             Header::Tzsp(h) => f.debug_tuple("Tzsp").field(h).finish(),
+            Header::HpErm(h) => f.debug_tuple("HpErm").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -338,6 +345,7 @@ impl std::fmt::Display for Header<'_> {
             Header::EtherIp(h) => write!(f, "{}", h),
             Header::Erspan(h) => write!(f, "{}", h),
             Header::Tzsp(h) => write!(f, "{}", h),
+            Header::HpErm(h) => write!(f, "{}", h),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -673,6 +681,7 @@ pub enum TunnelLayer<'a> {
     EtherIp(&'a EtherIpHeader),
     Erspan(ErspanHeader<'a>),
     Tzsp(TzspHeaderOpt<'a>),
+    HpErm(&'a HpErmHeader),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -781,6 +790,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::EtherIp(h) => write!(f, "{}", h),
             TunnelLayer::Erspan(h) => write!(f, "{}", h),
             TunnelLayer::Tzsp(h) => write!(f, "{}", h),
+            TunnelLayer::HpErm(h) => write!(f, "{}", h),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),

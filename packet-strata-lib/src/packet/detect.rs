@@ -9,6 +9,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::tunnel::{
     geneve::GENEVE_PORT,
     gtpv1::{GTPV1_C_PORT, GTPV1_U_PORT},
+    hp_erm::HP_ERM_PORT,
     l2tp::L2TP_PORT,
     stt::STT_PORT,
     teredo::TEREDO_PORT,
@@ -76,6 +77,8 @@ pub(crate) enum TunnelType {
     Ppp,
     /// TZSP packet mirroring (detected from UDP port 37008)
     Tzsp,
+    /// HP ProCurve / ArubaOS-Switch Encapsulated Remote Mirroring (UDP port 7932)
+    HpErm,
 }
 
 /// Detect tunnel type from UDP ports
@@ -102,6 +105,12 @@ pub(crate) fn detect_udp_tunnel(
         6635 => return Some(TunnelType::Mpls), // MPLS over UDP
         TZSP_PORT if payload.is_empty() || is_tzsp_payload(payload) => {
             return Some(TunnelType::Tzsp);
+        }
+        HP_ERM_PORT
+            if payload.is_empty()
+                || (payload.len() >= 26 && looks_like_ethernet_frame(&payload[12..])) =>
+        {
+            return Some(TunnelType::HpErm);
         }
         L2TP_PORT => return Some(TunnelType::L2tpv2), // L2TPv2 over UDP
         GTPV1_U_PORT => {
