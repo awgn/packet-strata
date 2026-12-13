@@ -108,6 +108,15 @@ pub enum VniLayer {
         endpoints: [IpAddr; 2],
     },
 
+    /// VXLAN Generic Protocol Extension (`draft-ietf-nvo3-vxlan-gpe`, UDP port 4790)
+    ///
+    /// Contains VNI (24-bit), Next Protocol code, and tunnel endpoints
+    VxlanGpe {
+        vni: u32,
+        next_protocol: u8,
+        endpoints: [IpAddr; 2],
+    },
+
     /// Generic Network Virtualization Encapsulation (RFC 8926)
     ///
     /// Contains VNI (24-bit), protocol type, and tunnel endpoints
@@ -235,6 +244,17 @@ impl fmt::Display for VniLayer {
                     write!(f, " gid:{}", group_id)?;
                 }
                 write!(f, " {}↔{})", endpoints[0], endpoints[1])
+            }
+            Self::VxlanGpe {
+                vni,
+                next_protocol,
+                endpoints,
+            } => {
+                write!(
+                    f,
+                    "vxlan-gpe(vni:{} proto:0x{:02x} {}↔{})",
+                    vni, next_protocol, endpoints[0], endpoints[1]
+                )
             }
             Self::Geneve {
                 vni,
@@ -372,7 +392,12 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
         match ip_tunnel.tunnel() {
             TunnelLayer::Vxlan(vxlan) => endpoints.ok_or(()).map(|endpoints| VniLayer::Vxlan {
                 vni: vxlan.vni(),
-                group_id: 0,
+                group_id: vxlan.group_policy_id().unwrap_or(0),
+                endpoints,
+            }),
+            TunnelLayer::VxlanGpe(gpe) => endpoints.ok_or(()).map(|endpoints| VniLayer::VxlanGpe {
+                vni: gpe.vni(),
+                next_protocol: gpe.next_protocol(),
                 endpoints,
             }),
             TunnelLayer::Geneve(geneve) => endpoints.ok_or(()).map(|endpoints| VniLayer::Geneve {

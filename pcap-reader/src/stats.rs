@@ -56,6 +56,7 @@ pub struct LocalStats {
 
     // Tunnel protocols
     pub vxlan: u64,
+    pub vxlan_gpe: u64,
     pub geneve: u64,
     pub gre: u64,
     pub nvgre: u64,
@@ -127,6 +128,7 @@ impl LocalStats {
         flush_counter!(icmp);
         flush_counter!(icmpv6);
         flush_counter!(vxlan);
+        flush_counter!(vxlan_gpe);
         flush_counter!(geneve);
         flush_counter!(gre);
         flush_counter!(nvgre);
@@ -199,6 +201,7 @@ pub struct Stats {
 
     // Tunnel protocols
     pub vxlan: AtomicU64,
+    pub vxlan_gpe: AtomicU64,
     pub geneve: AtomicU64,
     pub gre: AtomicU64,
     pub nvgre: AtomicU64,
@@ -250,6 +253,7 @@ impl Stats {
     /// Get total tunnel packets
     pub fn total_tunnels(&self) -> u64 {
         self.get(&self.vxlan)
+            + self.get(&self.vxlan_gpe)
             + self.get(&self.geneve)
             + self.get(&self.gre)
             + self.get(&self.nvgre)
@@ -347,6 +351,9 @@ impl Display for Stats {
             writeln!(f, "Total tunneled packets: {}", total_tunnels)?;
             if self.get(&self.vxlan) > 0 {
                 writeln!(f, "  VXLAN: {}", self.get(&self.vxlan))?;
+            }
+            if self.get(&self.vxlan_gpe) > 0 {
+                writeln!(f, "  VXLAN-GPE: {}", self.get(&self.vxlan_gpe))?;
             }
             if self.get(&self.geneve) > 0 {
                 writeln!(f, "  Geneve: {}", self.get(&self.geneve))?;

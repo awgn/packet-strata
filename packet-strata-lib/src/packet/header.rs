@@ -33,7 +33,7 @@ use super::tunnel::pppoe::PppoeHeader;
 use super::tunnel::pptp::PptpGreHeaderOpt;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
-use super::tunnel::vxlan::VxlanHeader;
+use super::tunnel::vxlan::{VxlanGpeHeader, VxlanHeader};
 use super::udp::UdpHeader;
 
 /// Represents an unknown/unsupported protocol
@@ -100,6 +100,9 @@ pub enum Header<'a> {
 
     /// VXLAN tunnel header
     Vxlan(&'a VxlanHeader),
+
+    /// VXLAN-GPE tunnel header
+    VxlanGpe(&'a VxlanGpeHeader),
 
     /// Geneve tunnel header with options
     Geneve(GeneveHeaderOpt<'a>),
@@ -178,6 +181,7 @@ impl<'a> Header<'a> {
             Header::Icmp(_) => "ICMP",
             Header::Icmp6(_) => "ICMPv6",
             Header::Vxlan(_) => "VXLAN",
+            Header::VxlanGpe(_) => "VXLAN-GPE",
             Header::Geneve(_) => "Geneve",
             Header::Gre(_) => "GRE",
             Header::Mpls(_) => "MPLS",
@@ -224,6 +228,7 @@ impl<'a> Header<'a> {
         matches!(
             self,
             Header::Vxlan(_)
+                | Header::VxlanGpe(_)
                 | Header::Geneve(_)
                 | Header::Gre(_)
                 | Header::Mpls(_)
@@ -265,6 +270,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::Icmp(h) => f.debug_tuple("Icmp").field(h).finish(),
             Header::Icmp6(h) => f.debug_tuple("Icmp6").field(h).finish(),
             Header::Vxlan(h) => f.debug_tuple("Vxlan").field(h).finish(),
+            Header::VxlanGpe(h) => f.debug_tuple("VxlanGpe").field(h).finish(),
             Header::Geneve(h) => f.debug_tuple("Geneve").field(h).finish(),
             Header::Gre(h) => f.debug_tuple("Gre").field(h).finish(),
             Header::Mpls(h) => f.debug_tuple("Mpls").field(h).finish(),
@@ -306,6 +312,7 @@ impl std::fmt::Display for Header<'_> {
             Header::Icmp(h) => write!(f, "{}", h),
             Header::Icmp6(h) => write!(f, "{}", h),
             Header::Vxlan(h) => write!(f, "{}", h),
+            Header::VxlanGpe(h) => write!(f, "{}", h),
             Header::Geneve(h) => write!(f, "{}", h),
             Header::Gre(h) => write!(f, "{}", h),
             Header::Mpls(h) => write!(f, "{}", h),
@@ -638,6 +645,7 @@ impl std::fmt::Display for TransportLayer<'_> {
 #[derive(Debug, Clone)]
 pub enum TunnelLayer<'a> {
     Vxlan(&'a VxlanHeader),
+    VxlanGpe(&'a VxlanGpeHeader),
     Geneve(GeneveHeaderOpt<'a>),
     Gre(GreHeaderOpt<'a>),
     Mpls(MplsLabelStack<'a>),
@@ -743,6 +751,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TunnelLayer::Vxlan(h) => write!(f, "{}", h),
+            TunnelLayer::VxlanGpe(h) => write!(f, "{}", h),
             TunnelLayer::Geneve(h) => write!(f, "{}", h),
             TunnelLayer::Gre(h) => write!(f, "{}", h),
             TunnelLayer::Mpls(h) => write!(f, "{}", h),

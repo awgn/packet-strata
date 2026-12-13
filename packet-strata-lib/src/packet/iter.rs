@@ -141,7 +141,7 @@ use super::tunnel::pppoe::PppoeHeader;
 use super::tunnel::pptp::PptpGreHeader;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
-use super::tunnel::vxlan::VxlanHeader;
+use super::tunnel::vxlan::{VxlanGpeHeader, VxlanHeader};
 use super::udp::UdpHeader;
 use super::{HeaderParser, PacketHeaderError};
 
@@ -754,6 +754,25 @@ impl<'a> PacketIter<'a> {
                     // VXLAN always encapsulates Ethernet
                     self.next_layer = NextLayer::Link(LinkType::Ethernet);
                     Some(Ok(Header::Vxlan(vxlan)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::VxlanGpe => match VxlanGpeHeader::from_bytes(self.remaining) {
+                Ok((gpe, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = if gpe.is_oam() || rest.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        match gpe.inner_ether_proto() {
+                            Some(EtherProto::TEB) => NextLayer::Link(LinkType::Ethernet),
+                            Some(proto) => NextLayer::Network(proto),
+                            None => NextLayer::Done,
+                        }
+                    };
+                    Some(Ok(Header::VxlanGpe(gpe)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

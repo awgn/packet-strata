@@ -174,6 +174,7 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     4318,  // OpenTelemetry OTLP HTTP
     4500,  // IPsec NAT-T
     4789,  // VXLAN
+    4790,  // VXLAN-GPE
     5000,  // UPnP / Docker Registry
     5044,  // Logstash Beats
     5060,  // SIP
@@ -205,6 +206,7 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     8086,  // InfluxDB
     8200,  // HashiCorp Vault
     8443,  // HTTPS Alt
+    8472,  // VXLAN (Linux/Flannel)
     8500,  // HashiCorp Consul
     8554,  // RTSP Alt
     8805,  // PFCP (5G N4)

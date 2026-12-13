@@ -252,6 +252,7 @@ crate::protocol_constants! {
         ROCE = 0x8915;
         IEEE_80221 = 0x8917;
         HSR = 0x892F;
+        NSH = 0x894F;
         LOOPBACK = 0x9000;
         QINQ1 = 0x9100;
         QINQ2 = 0x9200;

@@ -70,11 +70,26 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use crate::packet::protocol::EtherProto;
 use crate::packet::{HeaderParser, PacketHeader};
 
-/// VXLAN UDP destination port (IANA assigned)
+/// VXLAN UDP destination port (IANA assigned, RFC 7348)
 pub const VXLAN_PORT: u16 = 4789;
+
+/// Legacy VXLAN UDP destination port (early Linux kernel, Flannel, VMware/Cisco OTV)
+pub const VXLAN_LEGACY_PORT: u16 = 8472;
+
+/// VXLAN-GPE (Generic Protocol Extension) UDP destination port (IANA assigned)
+pub const VXLAN_GPE_PORT: u16 = 4790;
 
 /// Maximum VNI value (24-bit field)
 pub const VXLAN_MAX_VNI: u32 = 0xFFFFFF;
+
+/// VXLAN-GPE Next Protocol values (`draft-ietf-nvo3-vxlan-gpe`)
+pub mod gpe_proto {
+    pub const IPV4: u8 = 0x01;
+    pub const IPV6: u8 = 0x02;
+    pub const ETHERNET: u8 = 0x03;
+    pub const NSH: u8 = 0x04;
+    pub const MPLS: u8 = 0x05;
+}
 
 /// VXLAN Header structure as defined in RFC 7348
 ///
@@ -104,7 +119,13 @@ impl VxlanHeader {
 
     // Flags masks (in the first byte of flags_reserved)
     const FLAGS_MASK: u32 = 0xFF000000;
+    const FLAG_G_MASK: u32 = 0x80000000;
     const FLAG_I_MASK: u32 = 0x08000000;
+
+    // VXLAN-GBP extension masks (`draft-smith-vxlan-group-policy`)
+    const FLAG_GBP_DONT_LEARN_MASK: u32 = 0x00400000;
+    const FLAG_GBP_POLICY_APPLIED_MASK: u32 = 0x00080000;
+    const GBP_GROUP_ID_MASK: u32 = 0x0000FFFF;
 
     // Reserved bits mask (should be 0)
     const RESERVED1_MASK: u32 = 0x00FFFFFF;
@@ -125,6 +146,34 @@ impl VxlanHeader {
     #[inline]
     pub fn is_vni_valid(&self) -> bool {
         self.flags_reserved.get() & Self::FLAG_I_MASK != 0
+    }
+
+    /// Check if the VXLAN-GBP (Group Based Policy) `G` flag (`0x80`) is set.
+    #[inline]
+    pub fn has_gbp(&self) -> bool {
+        self.flags_reserved.get() & Self::FLAG_G_MASK != 0
+    }
+
+    /// Check if the VXLAN-GBP `D` (Don't Learn) bit is set (only meaningful when [`Self::has_gbp`] is true).
+    #[inline]
+    pub fn dont_learn(&self) -> bool {
+        self.has_gbp() && (self.flags_reserved.get() & Self::FLAG_GBP_DONT_LEARN_MASK != 0)
+    }
+
+    /// Check if the VXLAN-GBP `A` (Policy Applied) bit is set (only meaningful when [`Self::has_gbp`] is true).
+    #[inline]
+    pub fn policy_applied(&self) -> bool {
+        self.has_gbp() && (self.flags_reserved.get() & Self::FLAG_GBP_POLICY_APPLIED_MASK != 0)
+    }
+
+    /// Returns the 16-bit VXLAN-GBP Group Policy ID when the `G` flag is set.
+    #[inline]
+    pub fn group_policy_id(&self) -> Option<u16> {
+        if self.has_gbp() {
+            Some((self.flags_reserved.get() & Self::GBP_GROUP_ID_MASK) as u16)
+        } else {
+            None
+        }
     }
 
     /// Returns the VXLAN Network Identifier (VNI) - 24 bits
@@ -210,14 +259,154 @@ impl fmt::Display for VxlanHeader {
             self.vni(),
             self.flags(),
             if self.is_vni_valid() { " [I]" } else { "" }
+        )?;
+        if let Some(gpid) = self.group_policy_id() {
+            write!(f, " gpid={}", gpid)?;
+        }
+        Ok(())
+    }
+}
+
+/// VXLAN-GPE (Generic Protocol Extension for VXLAN) Header (`draft-ietf-nvo3-vxlan-gpe`, UDP port 4790)
+///
+/// ```text
+///  0                   1                   2                   3
+///  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// |R|R|Ver|I|P|B|O|                Reserved       |Next Protocol  |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// |                VXLAN Network Identifier (VNI) |   Reserved    |
+/// +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+/// ```
+#[repr(C, packed)]
+#[derive(FromBytes, IntoBytes, Unaligned, Debug, Clone, Copy, KnownLayout, Immutable)]
+pub struct VxlanGpeHeader {
+    flags_reserved_proto: U32<BigEndian>,
+    vni_reserved: U32<BigEndian>,
+}
+
+impl VxlanGpeHeader {
+    const VNI_MASK: u32 = 0xFFFFFF00;
+    const VNI_SHIFT: u32 = 8;
+
+    /// Returns the first flags byte (`R|R|Ver|I|P|B|O`).
+    #[inline]
+    pub fn flags(&self) -> u8 {
+        (self.flags_reserved_proto.get() >> 24) as u8
+    }
+
+    /// Returns the 2-bit VXLAN-GPE version field (bits 2..3 of byte 0; must be 0).
+    #[inline]
+    pub fn version(&self) -> u8 {
+        (self.flags() >> 4) & 0x03
+    }
+
+    /// Returns true if the `I` (Instance / valid VNI) bit is set.
+    #[inline]
+    pub fn is_vni_valid(&self) -> bool {
+        (self.flags() & 0x08) != 0
+    }
+
+    /// Returns true if the `P` (Next Protocol present) bit is set.
+    #[inline]
+    pub fn has_next_protocol(&self) -> bool {
+        (self.flags() & 0x04) != 0
+    }
+
+    /// Returns true if the `B` (BUM Traffic) bit is set.
+    #[inline]
+    pub fn is_bum(&self) -> bool {
+        (self.flags() & 0x02) != 0
+    }
+
+    /// Returns true if the `O` (OAM Packet) bit is set.
+    #[inline]
+    pub fn is_oam(&self) -> bool {
+        (self.flags() & 0x01) != 0
+    }
+
+    /// Returns the 8-bit Next Protocol field (byte 3).
+    #[inline]
+    pub fn next_protocol(&self) -> u8 {
+        (self.flags_reserved_proto.get() & 0xFF) as u8
+    }
+
+    /// Returns the 24-bit VXLAN Network Identifier (VNI).
+    #[inline]
+    pub fn vni(&self) -> u32 {
+        (self.vni_reserved.get() & Self::VNI_MASK) >> Self::VNI_SHIFT
+    }
+
+    /// Maps the VXLAN-GPE `P` bit and `next_protocol` code to an [`EtherProto`] if known.
+    ///
+    /// When `P == 0`, VXLAN-GPE falls back to Ethernet (`EtherProto::TEB`) for RFC 7348 compatibility.
+    #[inline]
+    pub fn inner_ether_proto(&self) -> Option<EtherProto> {
+        if !self.has_next_protocol() {
+            return Some(EtherProto::TEB);
+        }
+        match self.next_protocol() {
+            gpe_proto::IPV4 => Some(EtherProto::IPV4),
+            gpe_proto::IPV6 => Some(EtherProto::IPV6),
+            gpe_proto::ETHERNET => Some(EtherProto::TEB),
+            gpe_proto::NSH => Some(EtherProto::NSH),
+            gpe_proto::MPLS => Some(EtherProto::MPLS_UC),
+            _ => None,
+        }
+    }
+}
+
+impl PacketHeader for VxlanGpeHeader {
+    const NAME: &'static str = "VxlanGpeHeader";
+    type InnerType = u8;
+
+    #[inline]
+    fn inner_type(&self) -> Self::InnerType {
+        self.next_protocol()
+    }
+
+    #[inline]
+    fn total_len(&self, _buf: &[u8]) -> usize {
+        Self::FIXED_LEN
+    }
+
+    #[inline]
+    fn is_valid(&self) -> bool {
+        self.is_vni_valid() && self.version() == 0
+    }
+}
+
+impl HeaderParser for VxlanGpeHeader {
+    type Output<'a> = &'a VxlanGpeHeader;
+
+    #[inline]
+    fn into_view<'a>(header: &'a Self, _raw_options: &'a [u8]) -> Self::Output<'a> {
+        header
+    }
+}
+
+impl fmt::Display for VxlanGpeHeader {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "VXLAN-GPE vni={} proto=0x{:02x} flags=0x{:02x}",
+            self.vni(),
+            self.next_protocol(),
+            self.flags()
         )
     }
 }
 
-/// Check if a UDP packet might be VXLAN based on destination port
+/// Check if a UDP packet might be VXLAN based on destination port (4789 or 8472)
 #[inline]
 pub fn is_vxlan_port(dst_port: u16) -> bool {
-    dst_port == VXLAN_PORT
+    dst_port == VXLAN_PORT || dst_port == VXLAN_LEGACY_PORT
+}
+
+/// Check if a UDP packet might be VXLAN-GPE based on destination port (4790)
+#[inline]
+pub fn is_vxlan_gpe_port(dst_port: u16) -> bool {
+    dst_port == VXLAN_GPE_PORT
 }
 
 #[cfg(test)]
@@ -399,6 +588,8 @@ mod tests {
     #[test]
     fn test_vxlan_port_check() {
         assert!(is_vxlan_port(4789));
+        assert!(is_vxlan_port(8472));
+        assert!(is_vxlan_gpe_port(4790));
         assert!(!is_vxlan_port(4788));
         assert!(!is_vxlan_port(80));
     }

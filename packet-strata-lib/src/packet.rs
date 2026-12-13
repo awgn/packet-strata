@@ -38,7 +38,7 @@ use crate::packet::{
         pptp::PptpGreHeader,
         stt::SttPacket,
         teredo::TeredoPacket,
-        vxlan::VxlanHeader,
+        vxlan::{VxlanGpeHeader, VxlanHeader},
     },
     udp::UdpHeader,
 };
@@ -968,6 +968,19 @@ impl<'a> Packet<'a> {
                     NextLayer::Link(LinkType::Ethernet),
                     rest,
                 ))
+            }
+            TunnelType::VxlanGpe => {
+                let (gpe, rest) = VxlanGpeHeader::from_bytes(buf)?;
+                let next = if gpe.is_oam() || rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    match gpe.inner_ether_proto() {
+                        Some(EtherProto::TEB) => NextLayer::Link(LinkType::Ethernet),
+                        Some(proto) => NextLayer::Network(proto),
+                        None => NextLayer::Done,
+                    }
+                };
+                Ok((TunnelLayer::VxlanGpe(gpe), next, rest))
             }
             TunnelType::Geneve => {
                 let (geneve, rest) = GeneveHeader::from_bytes(buf)?;

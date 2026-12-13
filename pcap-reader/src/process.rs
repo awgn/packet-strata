@@ -64,6 +64,7 @@ fn record_header_stats(header: Header<'_>, local_stats: &mut LocalStats) {
 
         // Tunnel protocols
         Header::Vxlan(_) => local_stats.vxlan += 1,
+        Header::VxlanGpe(_) => local_stats.vxlan_gpe += 1,
         Header::Geneve(_) => local_stats.geneve += 1,
         Header::Gre(_) => local_stats.gre += 1,
         Header::Nvgre(_) => local_stats.nvgre += 1,
@@ -233,6 +234,7 @@ fn record_full_packet_stats(packet: &Packet<'_>, local_stats: &mut LocalStats) {
     for ip_tunnel in packet.tunnels() {
         match &ip_tunnel.tunnel {
             TunnelLayer::Vxlan(_) => local_stats.vxlan += 1,
+            TunnelLayer::VxlanGpe(_) => local_stats.vxlan_gpe += 1,
             TunnelLayer::Geneve(_) => local_stats.geneve += 1,
             TunnelLayer::Gre(_) => local_stats.gre += 1,
             TunnelLayer::Mpls(_) => local_stats.mpls += 1,

@@ -12,7 +12,7 @@ use super::tunnel::{
     l2tp::L2TP_PORT,
     stt::STT_PORT,
     teredo::TEREDO_PORT,
-    vxlan::VXLAN_PORT,
+    vxlan::{VXLAN_GPE_PORT, VXLAN_LEGACY_PORT, VXLAN_PORT},
 };
 
 /// Internal state machine for determining the next layer to parse
@@ -33,8 +33,10 @@ pub(crate) enum NextLayer {
 /// Types of tunnels that can be detected
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TunnelType {
-    /// VXLAN tunnel (detected from UDP dst port 4789)
+    /// VXLAN tunnel (detected from UDP dst port 4789 or 8472)
     Vxlan,
+    /// VXLAN-GPE tunnel (detected from UDP dst port 4790)
+    VxlanGpe,
     /// Geneve tunnel (detected from UDP dst port 6081)
     Geneve,
     /// GRE tunnel (detected from IP protocol 47)
@@ -80,6 +82,12 @@ pub(crate) fn detect_udp_tunnel(
     // Check destination port first (most common case)
     match dst_port {
         VXLAN_PORT => return Some(TunnelType::Vxlan),
+        VXLAN_LEGACY_PORT
+            if payload.is_empty() || (payload.len() >= 8 && (payload[0] & 0x08) != 0) =>
+        {
+            return Some(TunnelType::Vxlan);
+        }
+        VXLAN_GPE_PORT => return Some(TunnelType::VxlanGpe),
         GENEVE_PORT => return Some(TunnelType::Geneve),
         TEREDO_PORT => return Some(TunnelType::Teredo),
         6635 => return Some(TunnelType::Mpls), // MPLS over UDP
