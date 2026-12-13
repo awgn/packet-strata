@@ -173,6 +173,7 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     4317,  // OpenTelemetry OTLP gRPC
     4318,  // OpenTelemetry OTLP HTTP
     4500,  // IPsec NAT-T
+    4754,  // GRE-in-UDP (RFC 8086)
     4789,  // VXLAN
     4790,  // VXLAN-GPE
     5000,  // UPnP / Docker Registry

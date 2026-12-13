@@ -9,6 +9,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::tunnel::{
     capwap::{is_capwap_plaintext, CAPWAP_DATA_PORT},
     geneve::GENEVE_PORT,
+    gre::GRE_IN_UDP_PORT,
     gtpv1::{GTPV1_C_PORT, GTPV1_U_PORT},
     hp_erm::HP_ERM_PORT,
     l2tp::L2TP_PORT,
@@ -111,6 +112,7 @@ pub(crate) fn detect_udp_tunnel(
             return Some(TunnelType::Vxlan);
         }
         VXLAN_GPE_PORT => return Some(TunnelType::VxlanGpe),
+        GRE_IN_UDP_PORT => return Some(detect_gre_variant(payload)),
         GENEVE_PORT => return Some(TunnelType::Geneve),
         TEREDO_PORT => return Some(TunnelType::Teredo),
         6635 => return Some(TunnelType::Mpls), // MPLS over UDP

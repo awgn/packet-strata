@@ -92,6 +92,9 @@ use zerocopy::{FromBytes, IntoBytes, Unaligned};
 use crate::packet::protocol::EtherProto;
 use crate::packet::{HeaderParser, PacketHeader};
 
+/// GRE-in-UDP destination port (RFC 8086, IANA assigned)
+pub const GRE_IN_UDP_PORT: u16 = 4754;
+
 /// GRE Header structure as defined in RFC 2784 and RFC 2890
 ///
 /// Basic GRE header format (4 bytes minimum):
