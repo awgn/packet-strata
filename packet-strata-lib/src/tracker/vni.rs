@@ -243,6 +243,11 @@ pub enum VniLayer {
         wbid: u8,
         endpoints: [IpAddr; 2],
     },
+
+    /// Aruba WLAN IEEE 802.11 over GRE (`GRE 0x8200..=0x8370`)
+    ///
+    /// Contains the Aruba BSSID index (`0..=23`); outer endpoints are recorded by the preceding [`VniLayer::Gre`].
+    ArubaWlan { bssid_index: u8 },
 }
 
 impl fmt::Display for VniLayer {
@@ -416,6 +421,7 @@ impl fmt::Display for VniLayer {
                 "capwap(rid:{} wbid:{} {}↔{})",
                 rid, wbid, endpoints[0], endpoints[1]
             ),
+            Self::ArubaWlan { bssid_index } => write!(f, "aruba-wlan(idx:{})", bssid_index),
         }
     }
 }
@@ -581,6 +587,9 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                     wbid: capwap.wbid(),
                     endpoints,
                 }
+            }),
+            TunnelLayer::ArubaWlan(aruba) => Ok(VniLayer::ArubaWlan {
+                bssid_index: aruba.bssid_index,
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

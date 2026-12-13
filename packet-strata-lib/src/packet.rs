@@ -7,8 +7,8 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, Ref, Unaligned};
 use crate::packet::{
     arp::{ArpHeader, ArpHeaderFull},
     detect::{
-        detect_gre_variant, detect_udp_tunnel, is_stt_port, resolve_mpls_inner, NextLayer,
-        TunnelType,
+        detect_gre_variant, detect_udp_tunnel, is_stt_port, looks_like_ethernet_frame,
+        resolve_mpls_inner, NextLayer, TunnelType,
     },
     ether::{Ether8021qHeader, EtherHeader, EtherHeaderVlan},
     header::{LinkLayer, NetworkLayer, NetworkTunnelLayer, TransportLayer, TunnelLayer},
@@ -23,6 +23,7 @@ use crate::packet::{
     sll::{SllHeader, Sllv2Header},
     tcp::TcpHeader,
     tunnel::{
+        aruba::{aruba_wlan_bssid_index, ArubaWlanHeader, ARUBA_GRE_ETHERNET},
         capwap::{parse_ieee80211_llc_snap, CapwapHeader, CAPWAP_WBID_IEEE80211},
         cmd::CiscoCmdHeader,
         erspan::{ErspanHeader, ErspanType3Header},
@@ -1057,6 +1058,12 @@ impl<'a> Packet<'a> {
                     }
                 } else if inner_proto == EtherProto::ERSPAN_III {
                     NextLayer::Tunnel(TunnelType::ErspanIII)
+                } else if let Some(bssid_idx) = aruba_wlan_bssid_index(inner_proto) {
+                    NextLayer::Tunnel(TunnelType::ArubaWlan(bssid_idx))
+                } else if inner_proto.0.get() == ARUBA_GRE_ETHERNET
+                    && looks_like_ethernet_frame(rest)
+                {
+                    NextLayer::Link(LinkType::Ethernet)
                 } else {
                     NextLayer::Network(inner_proto)
                 };
@@ -1250,6 +1257,14 @@ impl<'a> Packet<'a> {
                     (NextLayer::Done, rest)
                 };
                 Ok((TunnelLayer::Capwap(capwap), next, inner))
+            }
+            TunnelType::ArubaWlan(bssid_idx) => {
+                let (aruba, rest) = ArubaWlanHeader::parse(bssid_idx, buf)?;
+                let next = match aruba.inner_proto {
+                    Some(proto) if !rest.is_empty() => NextLayer::Network(proto),
+                    _ => NextLayer::Done,
+                };
+                Ok((TunnelLayer::ArubaWlan(aruba), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

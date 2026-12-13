@@ -112,7 +112,8 @@ use std::fmt;
 
 use super::arp::ArpHeader;
 use super::detect::{
-    detect_gre_variant, detect_udp_tunnel, is_stt_port, resolve_mpls_inner, NextLayer, TunnelType,
+    detect_gre_variant, detect_udp_tunnel, is_stt_port, looks_like_ethernet_frame,
+    resolve_mpls_inner, NextLayer, TunnelType,
 };
 use super::ether::{Ether8021qHeader, EtherHeader};
 // Re-export Header and UnknownProto for API compatibility
@@ -126,6 +127,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::sctp::SctpHeader;
 use super::sll::{SllHeader, Sllv2Header};
 use super::tcp::TcpHeader;
+use super::tunnel::aruba::{aruba_wlan_bssid_index, ArubaWlanHeader, ARUBA_GRE_ETHERNET};
 use super::tunnel::capwap::{parse_ieee80211_llc_snap, CapwapHeader, CAPWAP_WBID_IEEE80211};
 use super::tunnel::cmd::CiscoCmdHeader;
 use super::tunnel::erspan::{ErspanHeader, ErspanType3Header};
@@ -834,6 +836,12 @@ impl<'a> PacketIter<'a> {
                         };
                     } else if inner_proto == EtherProto::ERSPAN_III {
                         self.next_layer = NextLayer::Tunnel(TunnelType::ErspanIII);
+                    } else if let Some(bssid_idx) = aruba_wlan_bssid_index(inner_proto) {
+                        self.next_layer = NextLayer::Tunnel(TunnelType::ArubaWlan(bssid_idx));
+                    } else if inner_proto.0.get() == ARUBA_GRE_ETHERNET
+                        && looks_like_ethernet_frame(rest)
+                    {
+                        self.next_layer = NextLayer::Link(LinkType::Ethernet);
                     } else {
                         self.next_layer = NextLayer::Network(inner_proto);
                     }
@@ -1141,6 +1149,22 @@ impl<'a> PacketIter<'a> {
                     Some(Err(e))
                 }
             },
+            TunnelType::ArubaWlan(bssid_idx) => {
+                match ArubaWlanHeader::parse(bssid_idx, self.remaining) {
+                    Ok((aruba, rest)) => {
+                        self.remaining = rest;
+                        self.next_layer = match aruba.inner_proto {
+                            Some(proto) if !rest.is_empty() => NextLayer::Network(proto),
+                            _ => NextLayer::Done,
+                        };
+                        Some(Ok(Header::ArubaWlan(aruba)))
+                    }
+                    Err(e) => {
+                        self.next_layer = NextLayer::Done;
+                        Some(Err(e))
+                    }
+                }
+            }
             TunnelType::Nvgre => match NvgreHeader::from_bytes(self.remaining) {
                 Ok((nvgre, rest)) => {
                     self.remaining = rest;

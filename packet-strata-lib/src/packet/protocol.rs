@@ -217,6 +217,7 @@ crate::protocol_constants! {
         AARP = 0x80F3;
         VLAN_8021Q = 0x8100;
         IPX = 0x8137;
+        ARUBA_WLAN = 0x8200;
         IPV6 = 0x86DD;
         PAUSE = 0x8808;
         SLOW = 0x8809;

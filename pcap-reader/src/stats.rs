@@ -73,6 +73,7 @@ pub struct LocalStats {
     pub cisco_cmd: u64,
     pub vntag: u64,
     pub capwap: u64,
+    pub aruba_wlan: u64,
     pub pbb: u64,
     pub stt: u64,
     pub pptp: u64,
@@ -151,6 +152,7 @@ impl LocalStats {
         flush_counter!(cisco_cmd);
         flush_counter!(vntag);
         flush_counter!(capwap);
+        flush_counter!(aruba_wlan);
         flush_counter!(pbb);
         flush_counter!(stt);
         flush_counter!(pptp);
@@ -230,6 +232,7 @@ pub struct Stats {
     pub cisco_cmd: AtomicU64,
     pub vntag: AtomicU64,
     pub capwap: AtomicU64,
+    pub aruba_wlan: AtomicU64,
     pub pbb: AtomicU64,
     pub stt: AtomicU64,
     pub pptp: AtomicU64,
@@ -288,6 +291,7 @@ impl Stats {
             + self.get(&self.cisco_cmd)
             + self.get(&self.vntag)
             + self.get(&self.capwap)
+            + self.get(&self.aruba_wlan)
             + self.get(&self.pbb)
             + self.get(&self.stt)
             + self.get(&self.pptp)
@@ -426,6 +430,9 @@ impl Display for Stats {
             }
             if self.get(&self.capwap) > 0 {
                 writeln!(f, "  CAPWAP: {}", self.get(&self.capwap))?;
+            }
+            if self.get(&self.aruba_wlan) > 0 {
+                writeln!(f, "  Aruba-WLAN: {}", self.get(&self.aruba_wlan))?;
             }
             if self.get(&self.pbb) > 0 {
                 writeln!(f, "  PBB: {}", self.get(&self.pbb))?;

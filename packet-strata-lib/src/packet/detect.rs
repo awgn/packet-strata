@@ -88,6 +88,8 @@ pub(crate) enum TunnelType {
     VnTag,
     /// CAPWAP Data tunnel (RFC 5415/5416, UDP port 5247)
     Capwap,
+    /// Aruba WLAN IEEE 802.11 over GRE (`0x8200..=0x8370`), carrying the BSSID index
+    ArubaWlan(u8),
 }
 
 /// Detect tunnel type from UDP ports
