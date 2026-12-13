@@ -1,3 +1,5 @@
+mod common;
+
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use packet_strata::packet::ether::EtherHeaderVlan;
@@ -374,4 +376,20 @@ fn test_pppoe_qinq_detunneling() {
     assert_eq!(tuple_pptp.src_port, 40768);
     assert_eq!(tuple_pptp.dst_port, 53);
     assert!(tuple_pptp.vni.as_u32() > 0);
+}
+
+#[test]
+fn test_gre_pptp_pcap() {
+    if let Some((dlt, pkts)) = common::read_pcap_packets("gre-pptp.pcap") {
+        assert_eq!(pkts.len(), 2);
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            // IP4in6 -> PPTP -> PPP
+            assert_eq!(pkt.tunnels().len(), 3);
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+            assert!(matches!(pkt.transport(), Some(TransportLayer::Udp(_))));
+        }
+    }
 }

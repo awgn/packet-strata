@@ -92,17 +92,24 @@ fn test_lisp_pcaps() {
         assert_eq!(pkts.len(), 2);
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
             let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
             assert_eq!(pkt.tunnels().len(), 1);
             assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Lisp(_)));
             assert!(pkt.network().is_some());
         }
     }
-    // Control-plane capture (UDP 4342) must parse cleanly as standard UDP without errors
+    // Control-plane capture (19 VLAN-tagged UDP 4342 packets) must NOT be falsely detunneled
+    // and must retain outer VLAN + IPv4 + UDP headers intact.
     if let Some((dlt, pkts)) = common::read_pcap_packets("lisp.pcap") {
+        assert_eq!(pkts.len(), 19);
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
-            assert!(Packet::from_bytes(raw, lt, ParseMode::Innermost).is_ok());
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            assert!(pkt.tunnels().is_empty());
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+            assert!(matches!(pkt.transport(), Some(TransportLayer::Udp(_))));
         }
     }
 }

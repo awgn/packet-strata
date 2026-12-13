@@ -190,24 +190,128 @@ fn test_pppoe_teredo_and_stt_detunneling() {
 
 #[test]
 fn test_l2tp_pppoe_teredo_stt_pcaps() {
-    for file in [
-        "l2tpv2.pcap",
-        "l2tpv3.pcap",
-        "pppoe-http.pcap",
-        "teredo.pcap",
-        "stt.pcap",
+    // L2TPv2: 33 frames -> 11 L2TPv2 control (T=1, 1 tunnel layer, no inner L3)
+    //                    + 22 L2TPv2 data + PPP (2 tunnel layers: 4 inner IPv6 ICMPv6 + 18 PPP LCP/PAP/IPCP/IPv6CP)
+    if let Some((dlt, pkts)) = common::read_pcap_packets("l2tpv2.pcap") {
+        assert_eq!(pkts.len(), 33);
+        let mut ctrl = 0usize;
+        let mut ppp_ctrl = 0usize;
+        let mut inner_v6 = 0usize;
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            match pkt.tunnels().len() {
+                1 => {
+                    assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::L2tpv2(_)));
+                    assert!(pkt.network().is_none());
+                    ctrl += 1;
+                }
+                2 => {
+                    assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::L2tpv2(_)));
+                    assert!(matches!(pkt.tunnels()[1].tunnel(), TunnelLayer::Ppp(_)));
+                    if matches!(pkt.network(), Some(NetworkLayer::Ipv6(_))) {
+                        inner_v6 += 1;
+                    } else {
+                        assert!(pkt.network().is_none());
+                        ppp_ctrl += 1;
+                    }
+                }
+                n => panic!("Unexpected tunnel depth {n} in l2tpv2.pcap"),
+            }
+        }
+        assert_eq!((ctrl, ppp_ctrl, inner_v6), (11, 18, 4));
+    }
+
+    if let Some((dlt, pkts)) = common::read_pcap_packets("l2tpv3.pcap") {
+        assert_eq!(pkts.len(), 2);
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            assert_eq!(pkt.tunnels().len(), 1);
+            assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::L2tpv3(_)));
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+        }
+    }
+
+    if let Some((dlt, pkts)) = common::read_pcap_packets("pppoe-http.pcap") {
+        assert_eq!(pkts.len(), 30);
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            assert_eq!(pkt.tunnels().len(), 2);
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+            assert!(matches!(pkt.transport(), Some(TransportLayer::Tcp(_))));
+        }
+    }
+
+    // PPPoE discovery + PPP negotiation capture: 12 PPPoE Discovery (0x8863) + 55 PPPoE Session + PPP control
+    if let Some((dlt, pkts)) = common::read_pcap_packets("pppoe.pcap") {
+        assert_eq!(pkts.len(), 67);
+        let mut discovery = 0usize;
+        let mut session_ppp = 0usize;
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            match pkt.tunnels().len() {
+                1 => {
+                    assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Pppoe(_)));
+                    discovery += 1;
+                }
+                2 => {
+                    assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Pppoe(_)));
+                    assert!(matches!(pkt.tunnels()[1].tunnel(), TunnelLayer::Ppp(_)));
+                    session_ppp += 1;
+                }
+                n => panic!("Unexpected tunnel depth {n} in pppoe.pcap"),
+            }
+        }
+        assert_eq!((discovery, session_ppp), (12, 55));
+    }
+
+    // Mixed Teredo + normal STUN/UDP NAT-traversal captures
+    for (file, expected_total, expected_teredo, expected_normal_udp) in [
+        ("teredo.pcap", 41usize, 4usize, 37usize),
+        ("teredo-bubble.pcap", 29, 4, 25),
     ] {
         if let Some((dlt, pkts)) = common::read_pcap_packets(file) {
-            assert!(!pkts.is_empty());
-            let mut tunneled = 0;
+            assert_eq!(pkts.len(), expected_total);
+            let mut teredo_count = 0usize;
+            let mut normal_udp_count = 0usize;
             for raw in &pkts {
                 let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+                common::assert_iter_ok(raw, lt);
                 let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
-                if !pkt.tunnels().is_empty() {
-                    tunneled += 1;
+                if pkt.tunnels().is_empty() {
+                    // Normal non-tunnel UDP packet: outer IPv4 + UDP must remain intact
+                    assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+                    assert!(matches!(pkt.transport(), Some(TransportLayer::Udp(_))));
+                    normal_udp_count += 1;
+                } else {
+                    assert_eq!(pkt.tunnels().len(), 1);
+                    assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Teredo(_)));
+                    assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv6(_))));
+                    teredo_count += 1;
                 }
             }
-            assert!(tunneled > 0, "expected tunneled packets in {file}");
+            assert_eq!(
+                (teredo_count, normal_udp_count),
+                (expected_teredo, expected_normal_udp),
+                "mixed traffic mismatch in {file}"
+            );
         }
+    }
+
+    if let Some((dlt, pkts)) = common::read_pcap_packets("stt.pcap") {
+        assert_eq!(pkts.len(), 1);
+        let lt = LinkType::from_dlt_or_guess(Some(dlt), &pkts[0]);
+        common::assert_iter_ok(&pkts[0], lt);
+        let pkt = Packet::from_bytes(&pkts[0], lt, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt.tunnels().len(), 1);
+        assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Stt(_)));
+        assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
     }
 }

@@ -233,7 +233,12 @@ pub fn is_capwap_plaintext(buf: &[u8]) -> bool {
 }
 
 #[inline]
-fn try_parse_dot11_with_fc(buf: &[u8], fc0: u8, fc1: u8, swap_qos: bool) -> Option<(EtherProto, &[u8])> {
+fn try_parse_dot11_with_fc(
+    buf: &[u8],
+    fc0: u8,
+    fc1: u8,
+    swapped_16bit: bool,
+) -> Option<(EtherProto, &[u8])> {
     if buf.len() < 32 {
         return None;
     }
@@ -252,8 +257,13 @@ fn try_parse_dot11_with_fc(buf: &[u8], fc0: u8, fc1: u8, swap_qos: bool) -> Opti
     if (fc1 & 0x40) != 0 {
         return None;
     }
-    // Non-zero 802.11 fragment number (low 4 bits of Sequence Control byte 22)
-    if (buf[22] & 0x0F) != 0 {
+    // Non-zero 802.11 fragment number (low 4 bits of Sequence Control: byte 22 in LE, byte 23 when Cisco byte-swapped)
+    let frag_num = if swapped_16bit {
+        buf[23] & 0x0F
+    } else {
+        buf[22] & 0x0F
+    };
+    if frag_num != 0 {
         return None;
     }
 
@@ -269,7 +279,7 @@ fn try_parse_dot11_with_fc(buf: &[u8], fc0: u8, fc1: u8, swap_qos: bool) -> Opti
         if buf.len() < offset + 2 {
             return None;
         }
-        let qos0 = if swap_qos {
+        let qos0 = if swapped_16bit {
             buf[offset + 1]
         } else {
             buf[offset]

@@ -136,21 +136,87 @@ fn test_gtp_pcaps() {
         assert_eq!(pkts.len(), 4);
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
             let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
             assert_eq!(pkt.tunnels().len(), 1);
+            assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Gtpv2(_)));
+            assert!(pkt.network().is_none());
         }
     }
+
     if let Some((dlt, pkts)) = common::read_pcap_packets("gtpv1-u-ipv4.pcap") {
         assert_eq!(pkts.len(), 1);
         let lt = LinkType::from_dlt_or_guess(Some(dlt), &pkts[0]);
+        common::assert_iter_ok(&pkts[0], lt);
         let pkt = Packet::from_bytes(&pkts[0], lt, ParseMode::Innermost).unwrap();
-        assert!(!pkt.tunnels().is_empty());
-        assert!(pkt.network().is_some());
+        assert_eq!(pkt.tunnels().len(), 1);
+        assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
     }
+
+    if let Some((dlt, pkts)) = common::read_pcap_packets("gtpv1-u-ipv6.pcap") {
+        assert_eq!(pkts.len(), 2);
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            assert_eq!(pkt.tunnels().len(), 1);
+            assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Gtpv1(_)));
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv6(_))));
+            assert!(pkt.transport().is_some());
+        }
+    }
+
+    // Mixed capture: 2 GTPv1-C (UDP 2123) packets + 2 normal GPRS-NS (UDP 2157) packets
+    if let Some((dlt, pkts)) = common::read_pcap_packets("gtpv1-c.pcap") {
+        assert_eq!(pkts.len(), 4);
+        let mut gtp_ctrl = 0usize;
+        let mut normal_udp = 0usize;
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            if pkt.tunnels().is_empty() {
+                normal_udp += 1;
+                assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+                assert!(matches!(pkt.transport(), Some(TransportLayer::Udp(_))));
+            } else {
+                assert_eq!(pkt.tunnels().len(), 1);
+                assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Gtpv1(_)));
+                assert!(pkt.network().is_none());
+                gtp_ctrl += 1;
+            }
+        }
+        assert_eq!((gtp_ctrl, normal_udp), (2, 2));
+    }
+
+    // Mixed capture: 1 GTPv1-U with extension header (-> inner IPv4+TCP) + 1 non-GTP IPv4 fragment
+    if let Some((dlt, pkts)) = common::read_pcap_packets("gtp-ext-header.pcap") {
+        assert_eq!(pkts.len(), 2);
+        let mut tunneled = 0usize;
+        let mut normal = 0usize;
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            if pkt.tunnels().is_empty() {
+                normal += 1;
+                assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+            } else {
+                assert_eq!(pkt.tunnels().len(), 1);
+                assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Gtpv1(_)));
+                assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+                assert!(matches!(pkt.transport(), Some(TransportLayer::Tcp(_))));
+                tunneled += 1;
+            }
+        }
+        assert_eq!((tunneled, normal), (1, 1));
+    }
+
     if let Some((dlt, pkts)) = common::read_pcap_packets("gtpu-5g-pdu-session.pcap") {
         assert_eq!(pkts.len(), 2);
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
             let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
             assert_eq!(pkt.tunnels().len(), 1);
             assert!(pkt.transport().is_some());

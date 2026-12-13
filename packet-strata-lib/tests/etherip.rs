@@ -1,3 +1,5 @@
+mod common;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use packet_strata::packet::header::{LinkLayer, NetworkLayer, TransportLayer, TunnelLayer};
@@ -324,5 +326,38 @@ fn test_etherip_over_ipv6_and_ext_headers() {
     for pkt in [&fwd, &rev] {
         let stack = SmallVec::<[VniLayer; 4]>::try_from(pkt).unwrap();
         assert_eq!(stack.as_slice(), std::slice::from_ref(&expected_vni));
+    }
+}
+
+#[test]
+fn test_etherip_pcaps() {
+    if let Some((dlt, pkts)) = common::read_pcap_packets("etherip-20120115.pcap") {
+        assert_eq!(pkts.len(), 1);
+        let lt = LinkType::from_dlt_or_guess(Some(dlt), &pkts[0]);
+        common::assert_iter_ok(&pkts[0], lt);
+        let pkt = Packet::from_bytes(&pkts[0], lt, ParseMode::Innermost).unwrap();
+        assert_eq!(pkt.tunnels().len(), 1);
+        assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::EtherIp(_)));
+        assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+        assert!(matches!(pkt.transport(), Some(TransportLayer::Icmp(_))));
+    }
+
+    if let Some((dlt, pkts)) = common::read_pcap_packets("etherip.pcap") {
+        assert_eq!(pkts.len(), 13);
+        let mut inner_v4 = 0usize;
+        let mut inner_v6 = 0usize;
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            assert_eq!(pkt.tunnels().len(), 1);
+            assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::EtherIp(_)));
+            match pkt.network() {
+                Some(NetworkLayer::Ipv4(_)) => inner_v4 += 1,
+                Some(NetworkLayer::Ipv6(_)) => inner_v6 += 1,
+                other => panic!("Expected inner IPv4 or IPv6 in etherip.pcap, got {:?}", other),
+            }
+        }
+        assert_eq!((inner_v4, inner_v6), (4, 9));
     }
 }

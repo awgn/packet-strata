@@ -28,4 +28,4 @@
 
 ## Local PCAP Corpus (`pcaps/`)
 
-All 64 real-world and `tshark`-validated PCAP fixtures are stored locally in `pcaps/` (excluded from Git/crates.io via `.gitignore`). Every integration test embeds canonical wire frames as `const` byte arrays for deterministic standalone `cargo test` execution while automatically validating against the full `pcaps/*.pcap` corpus whenever present.
+All 63 real-world and `tshark`-validated PCAP fixtures are stored locally in `pcaps/` (excluded from Git/crates.io via `.gitignore`). Every integration test embeds canonical wire frames as `const` byte arrays for deterministic standalone `cargo test` execution while automatically validating against 100% of the `pcaps/*.pcap` corpus (including mixed normal + tunneled captures) whenever present.

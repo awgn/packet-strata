@@ -146,27 +146,100 @@ fn test_pbb_8021ah_detunneling() {
 fn test_mpls_and_pbb_pcaps() {
     if let Some((dlt, pkts)) = common::read_pcap_packets("pbb.pcap") {
         assert_eq!(pkts.len(), 12);
+        let mut inner_v4 = 0usize;
+        let mut inner_arp = 0usize;
+        let mut inner_l2_other = 0usize;
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
             let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
             assert_eq!(pkt.tunnels().len(), 1);
+            assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Pbb(_)));
+            if pkt.arp().is_some() {
+                inner_arp += 1;
+            } else if matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))) {
+                inner_v4 += 1;
+            } else {
+                inner_l2_other += 1;
+            }
         }
+        assert_eq!((inner_v4, inner_arp, inner_l2_other), (10, 1, 1));
     }
+
     if let Some((dlt, pkts)) = common::read_pcap_packets("mpls-in-udp.pcap") {
         assert_eq!(pkts.len(), 1);
         let lt = LinkType::from_dlt_or_guess(Some(dlt), &pkts[0]);
+        common::assert_iter_ok(&pkts[0], lt);
         let pkt = Packet::from_bytes(&pkts[0], lt, ParseMode::Innermost).unwrap();
         assert_eq!(pkt.tunnels().len(), 1);
+        assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Mpls(_)));
     }
+
     for file in ["eompls-vlan.pcap", "eompls-nocw.pcap"] {
         if let Some((dlt, pkts)) = common::read_pcap_packets(file) {
             assert!(!pkts.is_empty());
             for raw in &pkts {
                 let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+                common::assert_iter_ok(raw, lt);
                 let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
                 assert_eq!(pkt.tunnels().len(), 1, "expected MPLS tunnel in {file}");
                 assert!(pkt.transport().is_some(), "expected inner L4 in {file}");
             }
+        }
+    }
+
+    // Mixed router captures containing both MPLS/EoMPLS frames and normal non-tunneled traffic
+    // (EIGRP, IS-IS over 802.3/LLC, RSVP, LDP, Cisco Loopback, plain IPv4 TCP/UDP/ICMP).
+    for (
+        file,
+        expected_total,
+        expected_mpls,
+        expected_normal,
+        expected_normal_v4,
+        expected_inner_v4,
+    ) in [
+        ("mpls-basic.pcap", 58usize, 17usize, 41usize, 35usize, 17usize),
+        ("mpls-twolevel.pcap", 38, 15, 23, 17, 15),
+        ("eompls.pcap", 56, 50, 6, 0, 30),
+    ] {
+        if let Some((dlt, pkts)) = common::read_pcap_packets(file) {
+            assert_eq!(pkts.len(), expected_total, "packet count in {file}");
+            let mut mpls_count = 0usize;
+            let mut normal_count = 0usize;
+            let mut normal_v4 = 0usize;
+            let mut inner_v4 = 0usize;
+            for raw in &pkts {
+                let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+                common::assert_iter_ok(raw, lt);
+                let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+                if pkt.tunnels().is_empty() {
+                    normal_count += 1;
+                    if matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))) {
+                        normal_v4 += 1;
+                    }
+                } else {
+                    assert!(
+                        pkt.tunnels()
+                            .iter()
+                            .any(|t| matches!(t.tunnel(), TunnelLayer::Mpls(_))),
+                        "expected MPLS tunnel layer in {file}"
+                    );
+                    mpls_count += 1;
+                    if matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))) {
+                        inner_v4 += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                (mpls_count, normal_count, normal_v4, inner_v4),
+                (
+                    expected_mpls,
+                    expected_normal,
+                    expected_normal_v4,
+                    expected_inner_v4
+                ),
+                "mixed traffic mismatch in {file}"
+            );
         }
     }
 }

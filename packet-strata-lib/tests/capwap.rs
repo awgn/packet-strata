@@ -102,6 +102,22 @@ fn test_capwap_8023_and_80211_detunneling() {
             ..
         }]
     ));
+
+    // 3. Cisco WLC byte-swapped 802.11 Sequence Control with seq=17, frag=0 ([0x01, 0x10])
+    let mut seq17 = CAPWAP_80211_PKT;
+    seq17[80] = 0x01;
+    seq17[81] = 0x10;
+    let pkt_seq17 =
+        Packet::from_bytes(&seq17, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+    assert!(matches!(pkt_seq17.network(), Some(NetworkLayer::Ipv4(_))));
+
+    // Non-zero 802.11 fragment (frag=1 in Cisco byte-swapped order: [0x01, 0x11]) stops at CAPWAP
+    let mut frag1 = seq17;
+    frag1[81] = 0x11;
+    let pkt_frag1 =
+        Packet::from_bytes(&frag1, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+    assert_eq!(pkt_frag1.tunnels().len(), 1);
+    assert!(pkt_frag1.network().is_none());
 }
 
 #[test]
@@ -110,16 +126,56 @@ fn test_capwap_pcaps() {
         assert_eq!(pkts.len(), 2);
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            common::assert_iter_ok(raw, lt);
             let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
             assert_eq!(pkt.tunnels().len(), 1);
             assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
         }
     }
-    // Also ensure real-world capwap.pcap (control + DTLS frames) parses without any error
+
+    // Real-world mixed Cisco WLC capture (422 frames):
+    // - 249 normal/control frames (ARP, CDP over 802.3/LLC, DNS, CAPWAP Control + DTLS on UDP 5246)
+    // - 173 CAPWAP Data frames on UDP 5247 (6 inner IPv4, 5 inner IPv6, 1 inner ARP, 161 802.11 Mgmt / non-IP)
     if let Some((dlt, pkts)) = common::read_pcap_packets("capwap.pcap") {
+        assert_eq!(pkts.len(), 422);
+        let mut normal = 0usize;
+        let mut normal_v4 = 0usize;
+        let mut normal_arp = 0usize;
+        let mut capwap_data = 0usize;
+        let mut inner_v4 = 0usize;
+        let mut inner_v6 = 0usize;
+        let mut inner_arp = 0usize;
+        let mut inner_mgmt = 0usize;
         for raw in &pkts {
             let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
-            assert!(Packet::from_bytes(raw, lt, ParseMode::Innermost).is_ok());
+            common::assert_iter_ok(raw, lt);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            if pkt.tunnels().is_empty() {
+                normal += 1;
+                if matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))) {
+                    normal_v4 += 1;
+                } else if pkt.arp().is_some() {
+                    normal_arp += 1;
+                }
+            } else {
+                assert_eq!(pkt.tunnels().len(), 1);
+                assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Capwap(_)));
+                capwap_data += 1;
+                if matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))) {
+                    inner_v4 += 1;
+                } else if matches!(pkt.network(), Some(NetworkLayer::Ipv6(_))) {
+                    inner_v6 += 1;
+                } else if pkt.arp().is_some() {
+                    inner_arp += 1;
+                } else {
+                    inner_mgmt += 1;
+                }
+            }
         }
+        assert_eq!((normal, normal_v4, normal_arp), (249, 224, 16));
+        assert_eq!(
+            (capwap_data, inner_v4, inner_v6, inner_arp, inner_mgmt),
+            (173, 6, 5, 1, 161)
+        );
     }
 }

@@ -51,3 +51,11 @@ pub fn read_pcap_packets(filename: &str) -> Option<(u32, Vec<Vec<u8>>)> {
 
     Some((dlt, packets))
 }
+
+/// Verifies that `PacketIter` streams all headers of `raw` without returning any parse error.
+#[allow(dead_code)]
+pub fn assert_iter_ok(raw: &[u8], lt: packet_strata::packet::iter::LinkType) {
+    for res in packet_strata::packet::iter::PacketIter::new(raw, lt) {
+        assert!(res.is_ok(), "PacketIter failed on packet: {:?}", res.err());
+    }
+}

@@ -97,13 +97,20 @@ fn test_nvgre_detunneling() {
 
 #[test]
 fn test_gre_and_nvgre_pcaps() {
-    for (file, expected_tunnels) in [("gre-sample.pcap", 1usize), ("nvgre.pcap", 1)] {
+    for (file, expected_tunnels) in [
+        ("gre-sample.pcap", 1usize),
+        ("nvgre.pcap", 1),
+        ("gre-within-gre.pcap", 2),
+    ] {
         if let Some((dlt, pkts)) = common::read_pcap_packets(file) {
             assert!(!pkts.is_empty());
             for raw in &pkts {
                 let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+                common::assert_iter_ok(raw, lt);
                 let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
-                assert_eq!(pkt.tunnels().len(), expected_tunnels);
+                assert_eq!(pkt.tunnels().len(), expected_tunnels, "mismatch in {file}");
+                assert!(pkt.network().is_some(), "expected inner IP in {file}");
+                assert!(pkt.transport().is_some(), "expected inner L4 in {file}");
             }
         }
     }

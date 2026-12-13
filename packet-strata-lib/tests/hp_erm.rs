@@ -95,21 +95,42 @@ fn test_hp_erm_single_and_nested_detunneling() {
 
 #[test]
 fn test_hp_erm_pcaps() {
-    for (file, expected_tunneled) in [("hp-erm-1.pcap", 4usize), ("hp-erm-2.pcap", 12usize)] {
+    // Both captures contain mixed traffic: original unmirrored ICMP frames alongside HP-ERM mirrored copies
+    // (including double-mirrored HP-ERM-in-HP-ERM frames in hp-erm-2.pcap).
+    for (file, expected_total, expected_normal, expected_single_erm, expected_nested_erm) in [
+        ("hp-erm-1.pcap", 8usize, 4usize, 4usize, 0usize),
+        ("hp-erm-2.pcap", 16, 4, 8, 4),
+    ] {
         if let Some((dlt, pkts)) = common::read_pcap_packets(file) {
-            let mut erm_count = 0usize;
+            assert_eq!(pkts.len(), expected_total);
+            let mut normal = 0usize;
+            let mut single_erm = 0usize;
+            let mut nested_erm = 0usize;
             for raw in &pkts {
                 let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+                common::assert_iter_ok(raw, lt);
                 let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
-                if pkt
-                    .tunnels()
-                    .iter()
-                    .any(|t| matches!(t.tunnel(), TunnelLayer::HpErm(_)))
-                {
-                    erm_count += 1;
+                assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
+                assert!(matches!(pkt.transport(), Some(TransportLayer::Icmp(_))));
+                match pkt.tunnels().len() {
+                    0 => normal += 1,
+                    1 => {
+                        assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::HpErm(_)));
+                        single_erm += 1;
+                    }
+                    2 => {
+                        assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::HpErm(_)));
+                        assert!(matches!(pkt.tunnels()[1].tunnel(), TunnelLayer::HpErm(_)));
+                        nested_erm += 1;
+                    }
+                    n => panic!("Unexpected tunnel depth {n} in {file}"),
                 }
             }
-            assert_eq!(erm_count, expected_tunneled, "mismatch in {file}");
+            assert_eq!(
+                (normal, single_erm, nested_erm),
+                (expected_normal, expected_single_erm, expected_nested_erm),
+                "mixed traffic mismatch in {file}"
+            );
         }
     }
 }
