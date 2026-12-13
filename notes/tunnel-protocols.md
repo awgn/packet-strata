@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | **VLAN / QinQ** | 802.1Q, 802.1ad QinQ, Legacy QinQ | EtherType `0x8100`, `0x88A8`, `0x9100`..`0x9300` | Up to 3 inline VLAN tags in `EtherHeaderVlan` + arbitrary post-shim VLAN tags | `VniLayer::Vlan { vid }` | `tests/qinq.rs` |
 | **MAC-in-MAC** | IEEE 802.1ah PBB | EtherType `0x88E7` / `0x88A8 -> 0x88E7` | Optional `B-VID` + 24-bit `I-SID` + inner Customer MACs | `VniLayer::Pbb { isid, bvid }` | `tests/mpls_pbb.rs`, `tests/qinq.rs` |
-| **MPLS / EoMPLS** | L3 MPLS, EoMPLS (RFC 4385 CW & no-CW), MPLS-in-UDP (RFC 7510) | EtherType `0x8847`/`0x8848`, `UDP 6635`, `IpProto 137` | Arbitrary label stack depth, 4B Pseudowire Control Word, L2 Ethernet vs IPv4/IPv6 disambiguation | `VniLayer::Mpls { label }` | `tests/mpls_pbb.rs` |
+| **MPLS / EoMPLS** | L3 MPLS, Explicit-NULL (`0`/`2`), RFC 5586 ACH (`0x0021`/`0x0057`/OAM), EoMPLS (RFC 4385 CW & no-CW incl. IEC 61850 GOOSE), MPLS-in-IP (RFC 4023), MPLS-in-UDP (RFC 7510) | EtherType `0x8847`/`0x8848`, `IpProto 137`, `UDP 6635` | Full label stack (`label`, `tc`, `ttl`), `MplsPayloadKind`, 4B `MplsPwControlWord`, 4B `MplsAchHeader`, CW vs raw Ethernet scoring | `VniLayer::Mpls { label }` | `tests/mpls_pbb.rs` |
 | **Data-Center Overlays** | VXLAN (RFC 7348), Legacy VXLAN, VXLAN-GBP | `UDP 4789`, `UDP 8472` | 24-bit `VNI`, GBP `G`/`D`/`A` flags, 16-bit `Group Policy ID` | `VniLayer::Vxlan { vni, group_id, endpoints }` | `tests/vxlan_geneve.rs` |
 | **Multi-Protocol VXLAN** | VXLAN-GPE (`draft-ietf-nvo3-vxlan-gpe`) | `UDP 4790` | 24-bit `VNI`, `OAM`/`BUM` flags, `Next Protocol` (IPv4, IPv6, Ethernet, NSH, MPLS) | `VniLayer::VxlanGpe { vni, next_protocol, endpoints }` | `tests/vxlan_geneve.rs` |
 | **Cloud Overlays** | Geneve (RFC 8926) | `UDP 6081` | 24-bit `VNI`, inner `EtherProto`, TLV options iterator (AWS GWLB / OVN / Cilium) | `VniLayer::Geneve { vni, protocol_type, endpoints }` | `tests/vxlan_geneve.rs` |
@@ -28,4 +28,4 @@
 
 ## Local PCAP Corpus (`pcaps/`)
 
-All 63 real-world and `tshark`-validated PCAP fixtures are stored locally in `pcaps/` (excluded from Git/crates.io via `.gitignore`). Every integration test embeds canonical wire frames as `const` byte arrays for deterministic standalone `cargo test` execution while automatically validating against 100% of the `pcaps/*.pcap` corpus (including mixed normal + tunneled captures) whenever present.
+All 69 real-world and `tshark`-validated PCAP fixtures (including the `idaholab/icsnpp-mpls` trace suite) are stored locally in `pcaps/` (excluded from Git/crates.io via `.gitignore`). Every integration test embeds canonical wire frames as `const` byte arrays for deterministic standalone `cargo test` execution while automatically validating against 100% of the `pcaps/*.pcap` corpus (including mixed normal + tunneled captures) whenever present.

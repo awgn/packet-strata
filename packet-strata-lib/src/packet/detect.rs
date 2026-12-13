@@ -244,91 +244,235 @@ pub(crate) fn detect_gre_variant(payload: &[u8]) -> TunnelType {
     TunnelType::Gre
 }
 
-/// Check whether `buf` structurally resembles an Ethernet II or IEEE 802.3 frame.
+/// Score how plausibly `buf` begins with an Ethernet II or IEEE 802.3 frame:
+/// - `0`: cannot be an Ethernet frame (`len < 14`, or invalid `< 0x0600` length)
+/// - `1`: valid IEEE 802.3 length (`3..=1500` fitting in `len - 14`) or unknown EtherType `>= 0x0600`
+/// - `2`: recognized enterprise / carrier / ICS EtherType (with inner L3 sanity for IPv4/IPv6/ARP)
+///
+/// Used to disambiguate EoMPLS with a 4-byte RFC 4385 Control Word (`0000...`) from EoMPLS
+/// without a Control Word whose Destination MAC starts with nibble `0` (e.g. IEC 61850 GOOSE/SV
+/// multicast `01:0c:cd:...`), preferring the Control Word on ties.
 #[inline]
-pub(crate) fn looks_like_ethernet_frame(buf: &[u8]) -> bool {
+pub(crate) fn ethernet_score(buf: &[u8]) -> u8 {
     if buf.len() < 14 {
-        return false;
+        return 0;
     }
-    let ethertype = u16::from_be_bytes([buf[12], buf[13]]);
-    if ethertype < 0x0600 {
-        // IEEE 802.3 length field (e.g., LLC/STP/CDP inside EoMPLS)
-        return ethertype > 0 && 14 + (ethertype as usize) <= buf.len() && buf.len() >= 17;
+    let type_or_len = u16::from_be_bytes([buf[12], buf[13]]);
+    if type_or_len <= 1500 {
+        return if type_or_len >= 3 && (type_or_len as usize) <= buf.len() - 14 {
+            1
+        } else {
+            0
+        };
     }
-    match ethertype {
+    if type_or_len < 0x0600 {
+        return 0;
+    }
+    match type_or_len {
         0x0800 => {
-            buf.len() >= 34
-                && (buf[14] >> 4) == 4
-                && (5..=15).contains(&(buf[14] & 0x0F))
+            if buf.len() >= 34 && (buf[14] >> 4) == 4 && (5..=15).contains(&(buf[14] & 0x0F)) {
+                2
+            } else {
+                0
+            }
         }
-        0x86DD => buf.len() >= 54 && (buf[14] >> 4) == 6,
-        0x0806 | 0x8035 => buf.len() >= 42 && buf[14] == 0x00 && buf[15] == 0x01,
-        0x8100 | 0x88A8 | 0x9100 | 0x9200 | 0x9300 => buf.len() >= 18,
-        0x8847 | 0x8848 | 0x8863 | 0x8864 | 0x88E7 | 0x88CC | 0x888E | 0x8909 | 0x8926
-        | 0x894F | 0x88A4 | 0x8892 | 0x88F7 => true,
-        _ => false,
+        0x86DD => {
+            if buf.len() >= 54 && (buf[14] >> 4) == 6 {
+                2
+            } else {
+                0
+            }
+        }
+        0x0806 | 0x8035 => {
+            if buf.len() >= 42 && buf[14] == 0x00 && buf[15] == 0x01 {
+                2
+            } else {
+                1
+            }
+        }
+        0x8100 | 0x88A8 | 0x9100 | 0x9200 | 0x9300 // 802.1Q / 802.1ad / legacy QinQ
+        | 0x8847 | 0x8848                           // MPLS unicast / multicast
+        | 0x8863 | 0x8864                           // PPPoE discovery / session
+        | 0x8809                                    // Slow Protocols (LACP)
+        | 0x888E                                    // 802.1X EAPOL
+        | 0x88CC                                    // LLDP
+        | 0x88E5                                    // MACsec
+        | 0x88E7                                    // IEEE 802.1ah PBB
+        | 0x88F7                                    // IEEE 1588 PTP
+        | 0x8909                                    // Cisco TrustSec CMD (SGT)
+        | 0x8926                                    // Cisco VN-Tag (802.1BR)
+        | 0x894F                                    // NSH (RFC 8300)
+        | 0x88B8 | 0x88B9 | 0x88BA                  // IEC 61850 GOOSE / GSE / SV
+        | 0x8892                                    // PROFINET
+        | 0x88A4                                    // EtherCAT
+        | 0x88E3                                    // MRP
+        | 0x22F0                                    // IEEE 1722 AVTP
+        | 0x9000 => 2,                              // Loopback / Configuration Test
+        _ => 1,
     }
 }
 
-/// Resolve the inner protocol and starting slice after an MPLS label stack (`S=1`),
-/// handling L3 MPLS (IPv4/IPv6), EoMPLS with a 4-byte Pseudowire Control Word (RFC 4385/4448),
-/// and EoMPLS without a Control Word regardless of the Destination MAC's leading nibble.
+/// Check whether `buf` structurally resembles an Ethernet II or IEEE 802.3 frame
+/// with a recognized EtherType or valid 802.3 LLC length.
 #[inline]
-pub(crate) fn resolve_mpls_inner(payload: &[u8]) -> Option<(NextLayer, &[u8])> {
+pub(crate) fn looks_like_ethernet_frame(buf: &[u8]) -> bool {
+    let score = ethernet_score(buf);
+    score == 2 || (score == 1 && u16::from_be_bytes([buf[12], buf[13]]) <= 1500)
+}
+
+#[inline]
+fn plausible_ipv4(d: &[u8]) -> bool {
+    if d.len() < 20 || (d[0] >> 4) != 4 {
+        return false;
+    }
+    let hdr_len = ((d[0] & 0x0F) as usize) * 4;
+    let total_len = u16::from_be_bytes([d[2], d[3]]) as usize;
+    hdr_len >= 20 && hdr_len <= total_len && total_len <= d.len()
+}
+
+#[inline]
+fn ipv4_header_checksum_ok(hdr: &[u8]) -> bool {
+    if hdr.len() >= 12 && hdr[10] == 0 && hdr[11] == 0 {
+        return true;
+    }
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i + 1 < hdr.len() {
+        sum += u16::from_be_bytes([hdr[i], hdr[i + 1]]) as u32;
+        i += 2;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    (sum as u16) == 0xFFFF
+}
+
+#[inline]
+fn plausible_ipv6(d: &[u8]) -> bool {
+    if d.len() < 40 || (d[0] >> 4) != 6 {
+        return false;
+    }
+    40 + (u16::from_be_bytes([d[4], d[5]]) as usize) <= d.len()
+}
+
+/// Classify and resolve the inner protocol and starting slice after an MPLS label stack (`S=1`):
+/// 1. Explicit NULL bottom labels (`0` -> IPv4, `2` -> IPv6, RFC 3032)
+/// 2. Associated Channel Header (`nibble == 1`, RFC 4385 / RFC 5586: `0x0021` IPv4, `0x0057` IPv6, or OAM/BFD)
+/// 3. Self-consistent IPv4 / IPv6 headers
+/// 4. Ethernet pseudowire with 4-byte RFC 4385 Control Word (`0000...`) vs raw Ethernet without Control Word
+#[inline]
+pub(crate) fn classify_mpls_inner(
+    bottom_label: Option<u32>,
+    payload: &[u8],
+) -> (
+    crate::packet::tunnel::mpls::MplsPayloadKind,
+    Option<(NextLayer, &[u8])>,
+) {
+    use crate::packet::tunnel::mpls::{MplsAchHeader, MplsPayloadKind};
+
     if payload.is_empty() {
-        return None;
+        return (MplsPayloadKind::Unknown, None);
     }
 
-    let version_nibble = (payload[0] & 0xF0) >> 4;
-    match version_nibble {
-        0 => {
-            // Either a 4-byte RFC 4385/4448 PW Ethernet Control Word (0b0000...) followed by
-            // an Ethernet frame, or an Ethernet frame whose Dst MAC starts with 0x0X.
-            if payload.len() >= 18
-                && !looks_like_ethernet_frame(payload)
-                && looks_like_ethernet_frame(&payload[4..])
-            {
-                Some((NextLayer::Link(LinkType::Ethernet), &payload[4..]))
-            } else {
-                Some((NextLayer::Link(LinkType::Ethernet), payload))
-            }
+    // 1. Explicit NULL bottom labels explicitly specify the inner network protocol (RFC 3032).
+    if bottom_label == Some(0) {
+        return (
+            MplsPayloadKind::Ipv4,
+            Some((NextLayer::Network(EtherProto::IPV4), payload)),
+        );
+    }
+    if bottom_label == Some(2) {
+        return (
+            MplsPayloadKind::Ipv6,
+            Some((NextLayer::Network(EtherProto::IPV6), payload)),
+        );
+    }
+
+    let nibble = payload[0] >> 4;
+
+    // 2. Associated Channel Header (RFC 4385 / RFC 5586): PW VCCV or G-ACh after GAL (label 13).
+    // Header format: 0001 | version(0) | reserved(0) | channel_type(16).
+    if nibble == 1
+        && payload.len() >= 4
+        && (bottom_label == Some(13) || (payload[0] == 0x10 && payload[1] == 0x00))
+    {
+        let ach = [payload[0], payload[1], payload[2], payload[3]];
+        let channel = u16::from_be_bytes([payload[2], payload[3]]);
+        let rest = &payload[4..];
+        if channel == MplsAchHeader::CHANNEL_IPV4 && (rest.len() < 20 || plausible_ipv4(rest)) {
+            return (
+                MplsPayloadKind::AchIpv4(ach),
+                Some((NextLayer::Network(EtherProto::IPV4), rest)),
+            );
         }
-        4 => {
-            let ihl = (payload[0] & 0x0F) as usize * 4;
-            let valid_ipv4 = (20..=60).contains(&ihl)
-                && (payload.len() < 20 || {
-                    let total_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
-                    total_len >= ihl && total_len <= payload.len()
-                });
-            if !valid_ipv4 && looks_like_ethernet_frame(payload) {
-                Some((NextLayer::Link(LinkType::Ethernet), payload))
-            } else if (20..=60).contains(&ihl) {
-                Some((NextLayer::Network(EtherProto::IPV4), payload))
-            } else if looks_like_ethernet_frame(payload) {
-                Some((NextLayer::Link(LinkType::Ethernet), payload))
-            } else {
-                None
-            }
+        if channel == MplsAchHeader::CHANNEL_IPV6 && (rest.len() < 40 || plausible_ipv6(rest)) {
+            return (
+                MplsPayloadKind::AchIpv6(ach),
+                Some((NextLayer::Network(EtherProto::IPV6), rest)),
+            );
         }
-        6 => {
-            let valid_ipv6 = payload.len() < 40 || {
-                let plen = u16::from_be_bytes([payload[4], payload[5]]) as usize;
-                40 + plen <= payload.len()
-            };
-            if !valid_ipv6 && looks_like_ethernet_frame(payload) {
-                Some((NextLayer::Link(LinkType::Ethernet), payload))
-            } else {
-                Some((NextLayer::Network(EtherProto::IPV6), payload))
-            }
-        }
-        _ => {
-            if looks_like_ethernet_frame(payload) {
-                Some((NextLayer::Link(LinkType::Ethernet), payload))
-            } else {
-                None
-            }
+        if bottom_label == Some(13) || ethernet_score(payload) < 2 {
+            return (MplsPayloadKind::Ach(ach), Some((NextLayer::Done, rest)));
         }
     }
+
+    // 3. Self-consistent IPv4 / IPv6 headers.
+    if nibble == 4 {
+        if plausible_ipv4(payload) {
+            let hdr_len = ((payload[0] & 0x0F) as usize) * 4;
+            if ipv4_header_checksum_ok(&payload[..hdr_len]) || ethernet_score(payload) < 2 {
+                return (
+                    MplsPayloadKind::Ipv4,
+                    Some((NextLayer::Network(EtherProto::IPV4), payload)),
+                );
+            }
+        } else if payload.len() < 14 && (5..=15).contains(&(payload[0] & 0x0F)) {
+            return (
+                MplsPayloadKind::Ipv4,
+                Some((NextLayer::Network(EtherProto::IPV4), payload)),
+            );
+        }
+    }
+
+    if nibble == 6 && (plausible_ipv6(payload) || payload.len() < 14) {
+        return (
+            MplsPayloadKind::Ipv6,
+            Some((NextLayer::Network(EtherProto::IPV6), payload)),
+        );
+    }
+
+    // 4. Ethernet pseudowire: compare Control Word + Ethernet vs Ethernet without Control Word,
+    // preferring the 4-byte RFC 4385 Control Word on ties when nibble == 0.
+    let without_cw = ethernet_score(payload);
+    let with_cw = if nibble == 0 && payload.len() >= 4 {
+        ethernet_score(&payload[4..])
+    } else {
+        0
+    };
+
+    if with_cw > 0 && with_cw >= without_cw {
+        let cw = [payload[0], payload[1], payload[2], payload[3]];
+        return (
+            MplsPayloadKind::EthernetWithCw(cw),
+            Some((NextLayer::Link(LinkType::Ethernet), &payload[4..])),
+        );
+    }
+
+    if without_cw > 0 || (nibble == 0 && payload.len() < 14) {
+        return (
+            MplsPayloadKind::Ethernet,
+            Some((NextLayer::Link(LinkType::Ethernet), payload)),
+        );
+    }
+
+    (MplsPayloadKind::Unknown, None)
+}
+
+/// Resolve the inner protocol and starting slice after an MPLS label stack (`S=1`).
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn resolve_mpls_inner(payload: &[u8]) -> Option<(NextLayer, &[u8])> {
+    classify_mpls_inner(None, payload).1
 }
 
 /// Detect next protocol after MPLS based on first nibble

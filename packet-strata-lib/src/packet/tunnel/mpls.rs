@@ -392,6 +392,144 @@ impl<'a> Iterator for MplsLabelStackIter<'a> {
     }
 }
 
+/// RFC 4385 4-byte Pseudowire Ethernet Control Word (`0000 | flags | frg | length | seq`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MplsPwControlWord(pub [u8; 4]);
+
+impl MplsPwControlWord {
+    /// Returns the raw 32-bit big-endian Control Word value.
+    #[inline]
+    pub fn raw(&self) -> u32 {
+        u32::from_be_bytes(self.0)
+    }
+
+    /// Returns the 4-bit flags field (bits 4..7).
+    #[inline]
+    pub fn flags(&self) -> u8 {
+        self.0[0] & 0x0F
+    }
+
+    /// Returns the 2-bit fragmentation (`FRG`) field (bits 8..9).
+    #[inline]
+    pub fn frg(&self) -> u8 {
+        (self.0[1] >> 6) & 0x03
+    }
+
+    /// Returns the 6-bit length field (bits 10..15).
+    #[inline]
+    pub fn length(&self) -> u8 {
+        self.0[1] & 0x3F
+    }
+
+    /// Returns the 16-bit sequence number (bits 16..31).
+    #[inline]
+    pub fn sequence_number(&self) -> u16 {
+        u16::from_be_bytes([self.0[2], self.0[3]])
+    }
+}
+
+/// RFC 5586 / RFC 4385 4-byte Associated Channel Header (`0001 | version | reserved | channel_type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MplsAchHeader(pub [u8; 4]);
+
+impl MplsAchHeader {
+    /// Associated Channel Type for IPv4 (`0x0021`, e.g. VCCV LSP Ping / BFD over IPv4).
+    pub const CHANNEL_IPV4: u16 = 0x0021;
+    /// Associated Channel Type for IPv6 (`0x0057`, e.g. VCCV LSP Ping / BFD over IPv6).
+    pub const CHANNEL_IPV6: u16 = 0x0057;
+    /// Associated Channel Type for raw BFD without IP/UDP (`0x0007`, RFC 5885).
+    pub const CHANNEL_BFD: u16 = 0x0007;
+
+    /// Returns the raw 32-bit big-endian ACH value.
+    #[inline]
+    pub fn raw(&self) -> u32 {
+        u32::from_be_bytes(self.0)
+    }
+
+    /// Returns the 4-bit ACH version (bits 4..7, `0` per RFC 5586).
+    #[inline]
+    pub fn version(&self) -> u8 {
+        self.0[0] & 0x0F
+    }
+
+    /// Returns the 8-bit reserved field (bits 8..15, `0` per RFC 5586).
+    #[inline]
+    pub fn reserved(&self) -> u8 {
+        self.0[1]
+    }
+
+    /// Returns the 16-bit IANA Pseudowire Associated Channel Type (bits 16..31).
+    #[inline]
+    pub fn channel_type(&self) -> u16 {
+        u16::from_be_bytes([self.0[2], self.0[3]])
+    }
+}
+
+/// Detected payload encapsulation immediately following the bottom MPLS label (`S=1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MplsPayloadKind {
+    /// Unclassified or empty payload (`"unknown"`).
+    #[default]
+    Unknown,
+    /// Direct IPv4 packet or IPv4 Explicit NULL bottom label `0` (`"ipv4"`).
+    Ipv4,
+    /// Direct IPv6 packet or IPv6 Explicit NULL bottom label `2` (`"ipv6"`).
+    Ipv6,
+    /// Ethernet pseudowire without Control Word (`"ethernet"`).
+    Ethernet,
+    /// 4-byte RFC 4385 Pseudowire Control Word followed by an Ethernet frame (`"ethernet+cw"`).
+    EthernetWithCw([u8; 4]),
+    /// 4-byte RFC 5586 Associated Channel Header carrying IPv4 (`0x0021`, `"ach-ipv4"`).
+    AchIpv4([u8; 4]),
+    /// 4-byte RFC 5586 Associated Channel Header carrying IPv6 (`0x0057`, `"ach-ipv6"`).
+    AchIpv6([u8; 4]),
+    /// 4-byte RFC 5586 Associated Channel Header carrying non-IP OAM/BFD (`"ach"`).
+    Ach([u8; 4]),
+}
+
+impl MplsPayloadKind {
+    /// Returns the canonical classification name (matching Zeek `icsnpp-mpls` `mpls_header.log`).
+    #[inline]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MplsPayloadKind::Unknown => "unknown",
+            MplsPayloadKind::Ipv4 => "ipv4",
+            MplsPayloadKind::Ipv6 => "ipv6",
+            MplsPayloadKind::Ethernet => "ethernet",
+            MplsPayloadKind::EthernetWithCw(_) => "ethernet+cw",
+            MplsPayloadKind::AchIpv4(_) => "ach-ipv4",
+            MplsPayloadKind::AchIpv6(_) => "ach-ipv6",
+            MplsPayloadKind::Ach(_) => "ach",
+        }
+    }
+
+    /// Returns the 4-byte RFC 4385 Pseudowire Control Word when present.
+    #[inline]
+    pub fn control_word(&self) -> Option<MplsPwControlWord> {
+        match self {
+            MplsPayloadKind::EthernetWithCw(cw) => Some(MplsPwControlWord(*cw)),
+            _ => None,
+        }
+    }
+
+    /// Returns the 4-byte RFC 5586 Associated Channel Header when present.
+    #[inline]
+    pub fn ach(&self) -> Option<MplsAchHeader> {
+        match self {
+            MplsPayloadKind::AchIpv4(b) | MplsPayloadKind::AchIpv6(b) | MplsPayloadKind::Ach(b) => {
+                Some(MplsAchHeader(*b))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for MplsPayloadKind {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// MPLS Label Stack wrapper for full stack parsing
 #[derive(Debug, Clone)]
 pub struct MplsLabelStack<'a> {
@@ -401,6 +539,8 @@ pub struct MplsLabelStack<'a> {
     pub count: usize,
     /// Total size of the label stack in bytes
     pub total_size: usize,
+    /// Detected payload encapsulation following the bottom label (`S=1`)
+    pub payload_kind: MplsPayloadKind,
 }
 
 impl<'a> MplsLabelStack<'a> {
@@ -429,7 +569,7 @@ impl<'a> MplsLabelStack<'a> {
             }
 
             // Safety limit to prevent infinite loops
-            if count > 16 {
+            if count > 32 {
                 return None;
             }
         }
@@ -439,9 +579,46 @@ impl<'a> MplsLabelStack<'a> {
                 data: &data[..offset],
                 count,
                 total_size: offset,
+                payload_kind: MplsPayloadKind::Unknown,
             },
             &data[offset..],
         ))
+    }
+
+    /// Attach the detected inner payload classification to this label stack.
+    #[inline]
+    pub fn with_payload_kind(mut self, payload_kind: MplsPayloadKind) -> Self {
+        self.payload_kind = payload_kind;
+        self
+    }
+
+    /// Returns the detected inner payload classification.
+    #[inline]
+    pub fn payload_kind(&self) -> MplsPayloadKind {
+        self.payload_kind
+    }
+
+    /// Returns the 4-byte RFC 4385 Pseudowire Control Word when present after `S=1`.
+    #[inline]
+    pub fn control_word(&self) -> Option<MplsPwControlWord> {
+        self.payload_kind.control_word()
+    }
+
+    /// Returns the 4-byte RFC 5586 Associated Channel Header when present after `S=1`.
+    #[inline]
+    pub fn ach(&self) -> Option<MplsAchHeader> {
+        self.payload_kind.ach()
+    }
+
+    /// Returns the 20-bit label value of the bottom-of-stack (`S=1`) entry in O(1).
+    #[inline]
+    pub fn bottom_label_value(&self) -> Option<u32> {
+        if self.data.len() < 4 {
+            return None;
+        }
+        let b = &self.data[self.data.len() - 4..];
+        let raw = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        Some((raw & MplsLabel::LABEL_MASK) >> MplsLabel::LABEL_SHIFT)
     }
 
     /// Get an iterator over the labels in the stack

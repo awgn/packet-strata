@@ -7,8 +7,8 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, Ref, Unaligned};
 use crate::packet::{
     arp::{ArpHeader, ArpHeaderFull},
     detect::{
-        detect_gre_variant, detect_udp_tunnel, is_stt_port, looks_like_ethernet_frame,
-        resolve_mpls_inner, NextLayer, TunnelType,
+        classify_mpls_inner, detect_gre_variant, detect_udp_tunnel, is_stt_port,
+        looks_like_ethernet_frame, NextLayer, TunnelType,
     },
     ether::{Ether8021qHeader, EtherHeader, EtherHeaderVlan},
     header::{LinkLayer, NetworkLayer, NetworkTunnelLayer, TransportLayer, TunnelLayer},
@@ -407,6 +407,16 @@ impl<'a> Packet<'a> {
                     Some(net),
                     None,
                     NextLayer::Tunnel(TunnelType::L2tpv3),
+                    remaining,
+                    mode,
+                );
+            }
+            if ip_proto == IpProto::MPLS_IN_IP {
+                return Self::from_bytes_tunnel(
+                    link,
+                    Some(net),
+                    None,
+                    NextLayer::Tunnel(TunnelType::Mpls),
                     remaining,
                     mode,
                 );
@@ -839,8 +849,10 @@ impl<'a> Packet<'a> {
                 // Parse MPLS directly here since it goes into NetworkLayer
                 match MplsLabelStack::parse(buf) {
                     Some((mpls_stack, payload)) => {
-                        let (next, inner) =
-                            resolve_mpls_inner(payload).unwrap_or((NextLayer::Done, payload));
+                        let (kind, resolved) =
+                            classify_mpls_inner(mpls_stack.bottom_label_value(), payload);
+                        let mpls_stack = mpls_stack.with_payload_kind(kind);
+                        let (next, inner) = resolved.unwrap_or((NextLayer::Done, payload));
                         Ok(NetworkResult::Mpls(mpls_stack, next, inner))
                     }
                     None => Err(PacketHeaderError::TooShort("MPLS")),
@@ -1021,6 +1033,16 @@ impl<'a> Packet<'a> {
                     buf,
                 ))
             }
+            IpProto::MPLS_IN_IP => {
+                // MPLS-in-IP (RFC 4023, protocol 137)
+                if mode == ParseMode::Outermost {
+                    return Ok(TransportResult::Done(buf));
+                }
+                Ok(TransportResult::Tunnel(
+                    NextLayer::Tunnel(TunnelType::Mpls),
+                    buf,
+                ))
+            }
             IpProto::ETHERIP => {
                 // In Outermost mode, treat EtherIP as end of parsing
                 if mode == ParseMode::Outermost {
@@ -1120,11 +1142,13 @@ impl<'a> Packet<'a> {
                 Ok((TunnelLayer::Gre(gre), next, rest))
             }
             TunnelType::Mpls => {
-                // MPLS over UDP (RFC 7510, UDP port 6635)
+                // MPLS over UDP (RFC 7510, UDP port 6635) or MPLS-in-IP (RFC 4023, IP proto 137)
                 let (mpls_stack, payload) = MplsLabelStack::parse(buf)
                     .ok_or(PacketHeaderError::TooShort("MPLS"))?;
-                let (next, inner) =
-                    resolve_mpls_inner(payload).unwrap_or((NextLayer::Done, payload));
+                let (kind, resolved) =
+                    classify_mpls_inner(mpls_stack.bottom_label_value(), payload);
+                let mpls_stack = mpls_stack.with_payload_kind(kind);
+                let (next, inner) = resolved.unwrap_or((NextLayer::Done, payload));
                 Ok((TunnelLayer::Mpls(mpls_stack), next, inner))
             }
             TunnelType::Teredo => {

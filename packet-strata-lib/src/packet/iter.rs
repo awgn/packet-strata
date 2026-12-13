@@ -112,8 +112,8 @@ use std::fmt;
 
 use super::arp::ArpHeader;
 use super::detect::{
-    detect_gre_variant, detect_udp_tunnel, is_stt_port, looks_like_ethernet_frame,
-    resolve_mpls_inner, NextLayer, TunnelType,
+    classify_mpls_inner, detect_gre_variant, detect_udp_tunnel, is_stt_port,
+    looks_like_ethernet_frame, NextLayer, TunnelType,
 };
 use super::ether::{Ether8021qHeader, EtherHeader};
 // Re-export Header and UnknownProto for API compatibility
@@ -759,6 +759,10 @@ impl<'a> PacketIter<'a> {
                 // L2TPv3 over IP (protocol 115)
                 self.parse_tunnel(TunnelType::L2tpv3)
             }
+            IpProto::MPLS_IN_IP => {
+                // MPLS-in-IP (RFC 4023, protocol 137)
+                self.parse_tunnel(TunnelType::Mpls)
+            }
             IpProto::ETHERIP if is_etherip_header(self.remaining) => {
                 // EtherIP (protocol 97); other header values fall through to Unknown
                 self.parse_tunnel(TunnelType::EtherIp)
@@ -875,7 +879,10 @@ impl<'a> PacketIter<'a> {
                 // Parse MPLS label stack
                 match MplsLabelStack::parse(self.remaining) {
                     Some((mpls_stack, payload)) => {
-                        if let Some((next, inner)) = resolve_mpls_inner(payload) {
+                        let (kind, resolved) =
+                            classify_mpls_inner(mpls_stack.bottom_label_value(), payload);
+                        let mpls_stack = mpls_stack.with_payload_kind(kind);
+                        if let Some((next, inner)) = resolved {
                             self.remaining = inner;
                             self.next_layer = next;
                         } else {
