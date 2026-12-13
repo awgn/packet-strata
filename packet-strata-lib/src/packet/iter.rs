@@ -112,8 +112,7 @@ use std::fmt;
 
 use super::arp::ArpHeader;
 use super::detect::{
-    detect_gre_variant, detect_mpls_inner_protocol, detect_udp_tunnel, is_stt_port, NextLayer,
-    TunnelType,
+    detect_gre_variant, detect_udp_tunnel, is_stt_port, resolve_mpls_inner, NextLayer, TunnelType,
 };
 use super::ether::EtherHeader;
 // Re-export Header and UnknownProto for API compatibility
@@ -797,12 +796,11 @@ impl<'a> PacketIter<'a> {
                 // Parse MPLS label stack
                 match MplsLabelStack::parse(self.remaining) {
                     Some((mpls_stack, payload)) => {
-                        self.remaining = payload;
-
-                        // Determine inner protocol based on first nibble after MPLS
-                        if let Some(next) = detect_mpls_inner_protocol(payload) {
+                        if let Some((next, inner)) = resolve_mpls_inner(payload) {
+                            self.remaining = inner;
                             self.next_layer = next;
                         } else {
+                            self.remaining = payload;
                             self.next_layer = NextLayer::Done;
                         }
                         Some(Ok(Header::Mpls(mpls_stack)))

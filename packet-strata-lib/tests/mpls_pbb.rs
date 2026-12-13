@@ -158,4 +158,88 @@ fn test_mpls_and_pbb_pcaps() {
         let pkt = Packet::from_bytes(&pkts[0], lt, ParseMode::Innermost).unwrap();
         assert_eq!(pkt.tunnels().len(), 1);
     }
+    for file in ["eompls-vlan.pcap", "eompls-nocw.pcap"] {
+        if let Some((dlt, pkts)) = common::read_pcap_packets(file) {
+            assert!(!pkts.is_empty());
+            for raw in &pkts {
+                let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+                let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+                assert_eq!(pkt.tunnels().len(), 1, "expected MPLS tunnel in {file}");
+                assert!(pkt.transport().is_some(), "expected inner L4 in {file}");
+            }
+        }
+    }
+}
+
+/// Frame 1 (144 bytes) of `pcaps/eompls-vlan.pcap`:
+/// Ethernet -> MPLS (labels 19, 16) -> PW Ethernet Control Word (`0x00000000`) -> Ethernet (cc:00:...) + 802.1Q (vid=1) -> IPv4 (192.168.1.1 -> 192.168.1.2) -> ICMP
+#[rustfmt::skip]
+const EOMPLS_CW_VLAN_PKT: [u8; 144] = [
+    0xcc, 0x03, 0x04, 0xdc, 0x00, 0x10, 0xcc, 0x04, 0x04, 0xdc, 0x00, 0x10, 0x88, 0x47, 0x00, 0x01,
+    0x30, 0xfe, 0x00, 0x01, 0x01, 0xff, 0x00, 0x00, 0x00, 0x00, 0xcc, 0x00, 0x0a, 0x64, 0x00, 0x00,
+    0xcc, 0x07, 0x0d, 0x08, 0x00, 0x00, 0x81, 0x00, 0x00, 0x01, 0x08, 0x00, 0x45, 0x00, 0x00, 0x64,
+    0x00, 0x05, 0x00, 0x00, 0xff, 0x01, 0x38, 0x40, 0xc0, 0xa8, 0x01, 0x01, 0xc0, 0xa8, 0x01, 0x02,
+    0x08, 0x00, 0xb4, 0x90, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0xc9, 0xb4,
+    0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd,
+    0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd,
+    0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd,
+    0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd, 0xab, 0xcd,
+];
+
+/// Frame 2 (72 bytes) of `pcaps/eompls-nocw.pcap`:
+/// Ethernet -> MPLS (label 200) -> Ethernet without CW (Dst MAC `42:01:0a:00:00:02`, nibble 4!) -> IPv4 (10.50.2.1 -> 10.50.2.2) -> ICMP
+#[rustfmt::skip]
+const EOMPLS_NOCW_MAC4_PKT: [u8; 72] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0x88, 0x47, 0x00, 0x0c,
+    0x81, 0x40, 0x42, 0x01, 0x0a, 0x00, 0x00, 0x02, 0x42, 0x01, 0x0a, 0x00, 0x00, 0x01, 0x08, 0x00,
+    0x45, 0x00, 0x00, 0x28, 0x12, 0x34, 0x40, 0x00, 0x40, 0x01, 0x10, 0x3b, 0x0a, 0x32, 0x02, 0x01,
+    0x0a, 0x32, 0x02, 0x02, 0x08, 0x00, 0x9a, 0xe8, 0x22, 0x22, 0x00, 0x01, 0x6d, 0x61, 0x63, 0x2d,
+    0x6e, 0x69, 0x62, 0x62, 0x6c, 0x65, 0x2d, 0x34,
+];
+
+#[test]
+fn test_eompls_control_word_and_nocw_detunneling() {
+    let cw_pkt = Packet::from_bytes(
+        &EOMPLS_CW_VLAN_PKT,
+        LinkType::Ethernet,
+        ParseMode::Innermost,
+    )
+    .unwrap();
+    assert_eq!(cw_pkt.tunnels().len(), 1);
+    match cw_pkt.link() {
+        LinkLayer::Ethernet(EtherHeaderVlan::VLAN8021Q(_, vlan)) => {
+            assert_eq!(vlan.vlan_id(), 1);
+        }
+        other => panic!("Expected inner Ethernet + VLAN 1, got {:?}", other),
+    }
+    match cw_pkt.network() {
+        Some(NetworkLayer::Ipv4(ip)) => {
+            assert_eq!(ip.src_ip(), Ipv4Addr::new(192, 168, 1, 1));
+            assert_eq!(ip.dst_ip(), Ipv4Addr::new(192, 168, 1, 2));
+        }
+        other => panic!("Expected inner IPv4, got {:?}", other),
+    }
+    assert!(matches!(cw_pkt.transport(), Some(TransportLayer::Icmp(_))));
+
+    let names: Vec<&str> = PacketIter::new(&EOMPLS_CW_VLAN_PKT, LinkType::Ethernet)
+        .map(|h| h.unwrap().name())
+        .collect();
+    assert_eq!(names, ["Ethernet", "MPLS", "Ethernet", "IPv4", "ICMP"]);
+
+    // EoMPLS without CW where Dst MAC starts with 0x4X
+    let nocw_pkt = Packet::from_bytes(
+        &EOMPLS_NOCW_MAC4_PKT,
+        LinkType::Ethernet,
+        ParseMode::Innermost,
+    )
+    .unwrap();
+    assert_eq!(nocw_pkt.tunnels().len(), 1);
+    match nocw_pkt.network() {
+        Some(NetworkLayer::Ipv4(ip)) => {
+            assert_eq!(ip.src_ip(), Ipv4Addr::new(10, 50, 2, 1));
+            assert_eq!(ip.dst_ip(), Ipv4Addr::new(10, 50, 2, 2));
+        }
+        other => panic!("Expected inner IPv4, got {:?}", other),
+    }
+    assert_eq!(nocw_pkt.data(), b"mac-nibble-4");
 }

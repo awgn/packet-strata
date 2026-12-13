@@ -7,7 +7,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, Ref, Unaligned};
 use crate::packet::{
     arp::{ArpHeader, ArpHeaderFull},
     detect::{
-        detect_gre_variant, detect_mpls_inner_protocol, detect_udp_tunnel, is_stt_port, NextLayer,
+        detect_gre_variant, detect_udp_tunnel, is_stt_port, resolve_mpls_inner, NextLayer,
         TunnelType,
     },
     ether::{EtherHeader, EtherHeaderVlan},
@@ -781,8 +781,9 @@ impl<'a> Packet<'a> {
                 // Parse MPLS directly here since it goes into NetworkLayer
                 match MplsLabelStack::parse(buf) {
                     Some((mpls_stack, payload)) => {
-                        let next = detect_mpls_inner_protocol(payload).unwrap_or(NextLayer::Done);
-                        Ok(NetworkResult::Mpls(mpls_stack, next, payload))
+                        let (next, inner) =
+                            resolve_mpls_inner(payload).unwrap_or((NextLayer::Done, payload));
+                        Ok(NetworkResult::Mpls(mpls_stack, next, inner))
                     }
                     None => Err(PacketHeaderError::TooShort("MPLS")),
                 }
@@ -993,8 +994,9 @@ impl<'a> Packet<'a> {
                 // MPLS over UDP (RFC 7510, UDP port 6635)
                 let (mpls_stack, payload) = MplsLabelStack::parse(buf)
                     .ok_or(PacketHeaderError::TooShort("MPLS"))?;
-                let next = detect_mpls_inner_protocol(payload).unwrap_or(NextLayer::Done);
-                Ok((TunnelLayer::Mpls(mpls_stack), next, payload))
+                let (next, inner) =
+                    resolve_mpls_inner(payload).unwrap_or((NextLayer::Done, payload));
+                Ok((TunnelLayer::Mpls(mpls_stack), next, inner))
             }
             TunnelType::Teredo => {
                 let teredo = TeredoPacket::parse(buf)?;

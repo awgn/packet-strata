@@ -173,25 +173,98 @@ pub(crate) fn detect_gre_variant(payload: &[u8]) -> TunnelType {
     TunnelType::Gre
 }
 
-/// Detect next protocol after MPLS based on first nibble
-///
-/// Returns the appropriate NextLayer based on the version nibble:
-/// - 0: Ethernet after MPLS
-/// - 4: IPv4
-/// - 6: IPv6
+/// Check whether `buf` structurally resembles an Ethernet II or IEEE 802.3 frame.
 #[inline]
-pub(crate) fn detect_mpls_inner_protocol(payload: &[u8]) -> Option<NextLayer> {
+pub(crate) fn looks_like_ethernet_frame(buf: &[u8]) -> bool {
+    if buf.len() < 14 {
+        return false;
+    }
+    let ethertype = u16::from_be_bytes([buf[12], buf[13]]);
+    if ethertype < 0x0600 {
+        // IEEE 802.3 length field (e.g., LLC/STP/CDP inside EoMPLS)
+        return ethertype > 0 && 14 + (ethertype as usize) <= buf.len() && buf.len() >= 17;
+    }
+    match ethertype {
+        0x0800 => {
+            buf.len() >= 34
+                && (buf[14] >> 4) == 4
+                && (5..=15).contains(&(buf[14] & 0x0F))
+        }
+        0x86DD => buf.len() >= 54 && (buf[14] >> 4) == 6,
+        0x0806 | 0x8035 => buf.len() >= 42 && buf[14] == 0x00 && buf[15] == 0x01,
+        0x8100 | 0x88A8 | 0x9100 | 0x9200 | 0x9300 => buf.len() >= 18,
+        0x8847 | 0x8848 | 0x8863 | 0x8864 | 0x88E7 | 0x88CC | 0x888E | 0x8909 | 0x8926
+        | 0x894F | 0x88A4 | 0x8892 | 0x88F7 => true,
+        _ => false,
+    }
+}
+
+/// Resolve the inner protocol and starting slice after an MPLS label stack (`S=1`),
+/// handling L3 MPLS (IPv4/IPv6), EoMPLS with a 4-byte Pseudowire Control Word (RFC 4385/4448),
+/// and EoMPLS without a Control Word regardless of the Destination MAC's leading nibble.
+#[inline]
+pub(crate) fn resolve_mpls_inner(payload: &[u8]) -> Option<(NextLayer, &[u8])> {
     if payload.is_empty() {
         return None;
     }
 
     let version_nibble = (payload[0] & 0xF0) >> 4;
     match version_nibble {
-        0 => Some(NextLayer::Link(LinkType::Ethernet)), // Ethernet after MPLS
-        4 => Some(NextLayer::Network(EtherProto::IPV4)),
-        6 => Some(NextLayer::Network(EtherProto::IPV6)),
-        _ => None,
+        0 => {
+            // Either a 4-byte RFC 4385/4448 PW Ethernet Control Word (0b0000...) followed by
+            // an Ethernet frame, or an Ethernet frame whose Dst MAC starts with 0x0X.
+            if payload.len() >= 18
+                && !looks_like_ethernet_frame(payload)
+                && looks_like_ethernet_frame(&payload[4..])
+            {
+                Some((NextLayer::Link(LinkType::Ethernet), &payload[4..]))
+            } else {
+                Some((NextLayer::Link(LinkType::Ethernet), payload))
+            }
+        }
+        4 => {
+            let ihl = (payload[0] & 0x0F) as usize * 4;
+            let valid_ipv4 = (20..=60).contains(&ihl)
+                && (payload.len() < 20 || {
+                    let total_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
+                    total_len >= ihl && total_len <= payload.len()
+                });
+            if !valid_ipv4 && looks_like_ethernet_frame(payload) {
+                Some((NextLayer::Link(LinkType::Ethernet), payload))
+            } else if (20..=60).contains(&ihl) {
+                Some((NextLayer::Network(EtherProto::IPV4), payload))
+            } else if looks_like_ethernet_frame(payload) {
+                Some((NextLayer::Link(LinkType::Ethernet), payload))
+            } else {
+                None
+            }
+        }
+        6 => {
+            let valid_ipv6 = payload.len() < 40 || {
+                let plen = u16::from_be_bytes([payload[4], payload[5]]) as usize;
+                40 + plen <= payload.len()
+            };
+            if !valid_ipv6 && looks_like_ethernet_frame(payload) {
+                Some((NextLayer::Link(LinkType::Ethernet), payload))
+            } else {
+                Some((NextLayer::Network(EtherProto::IPV6), payload))
+            }
+        }
+        _ => {
+            if looks_like_ethernet_frame(payload) {
+                Some((NextLayer::Link(LinkType::Ethernet), payload))
+            } else {
+                None
+            }
+        }
     }
+}
+
+/// Detect next protocol after MPLS based on first nibble
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn detect_mpls_inner_protocol(payload: &[u8]) -> Option<NextLayer> {
+    resolve_mpls_inner(payload).map(|(next, _)| next)
 }
 
 /// Find the upper layer protocol for an IPv6 packet by parsing extension headers
