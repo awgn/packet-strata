@@ -231,6 +231,9 @@ pub enum VniLayer {
 
     /// Cisco TrustSec MetaData (`EtherType 0x8909`) carrying a 16-bit Security Group Tag (`SGT`).
     CiscoCmd { sgt: u16 },
+
+    /// Cisco VN-Tag / IEEE 802.1BR (`EtherType 0x8926`) carrying Destination and Source VIF IDs.
+    VnTag { dvif: u16, svif: u16 },
 }
 
 impl fmt::Display for VniLayer {
@@ -394,6 +397,7 @@ impl fmt::Display for VniLayer {
                 )
             }
             Self::CiscoCmd { sgt } => write!(f, "cisco-cmd(sgt:{})", sgt),
+            Self::VnTag { dvif, svif } => write!(f, "vntag(dvif:{} svif:{})", dvif, svif),
         }
     }
 }
@@ -547,6 +551,10 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
             }),
             TunnelLayer::CiscoCmd(cmd) => Ok(VniLayer::CiscoCmd {
                 sgt: cmd.sgt().unwrap_or(0),
+            }),
+            TunnelLayer::VnTag(vntag) => Ok(VniLayer::VnTag {
+                dvif: vntag.dvif(),
+                svif: vntag.svif(),
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

@@ -121,4 +121,5 @@ pub mod pptp;
 pub mod stt;
 pub mod teredo;
 pub mod tzsp;
+pub mod vntag;
 pub mod vxlan;

@@ -145,6 +145,7 @@ use super::tunnel::pptp::PptpGreHeader;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
 use super::tunnel::tzsp::{tzsp_encap, TzspHeader};
+use super::tunnel::vntag::VnTagHeader;
 use super::tunnel::vxlan::{VxlanGpeHeader, VxlanHeader};
 use super::udp::UdpHeader;
 use super::{HeaderParser, PacketHeaderError};
@@ -608,6 +609,7 @@ impl<'a> PacketIter<'a> {
             | EtherProto::QINQ2
             | EtherProto::QINQ3 => self.parse_tunnel(TunnelType::Vlan),
             EtherProto::CISCO_CMD => self.parse_tunnel(TunnelType::CiscoCmd),
+            EtherProto::VNTAG => self.parse_tunnel(TunnelType::VnTag),
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
                 // PPPoE Discovery (0x8863) or Session (0x8864)
                 self.parse_tunnel(TunnelType::Pppoe)
@@ -1082,6 +1084,18 @@ impl<'a> PacketIter<'a> {
                     self.remaining = rest;
                     self.next_layer = NextLayer::Network(next_proto);
                     Some(Ok(Header::CiscoCmd(cmd)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::VnTag => match VnTagHeader::from_bytes(self.remaining) {
+                Ok((vntag, rest)) => {
+                    let next_proto = vntag.protocol();
+                    self.remaining = rest;
+                    self.next_layer = NextLayer::Network(next_proto);
+                    Some(Ok(Header::VnTag(vntag)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

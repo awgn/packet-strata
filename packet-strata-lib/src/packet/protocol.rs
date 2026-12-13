@@ -254,6 +254,7 @@ crate::protocol_constants! {
         FIP = 0x8914;
         ROCE = 0x8915;
         IEEE_80221 = 0x8917;
+        VNTAG = 0x8926;
         HSR = 0x892F;
         NSH = 0x894F;
         LOOPBACK = 0x9000;

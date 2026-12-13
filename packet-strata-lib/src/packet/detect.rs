@@ -83,6 +83,8 @@ pub(crate) enum TunnelType {
     Vlan,
     /// Cisco TrustSec MetaData / SGT (EtherType 0x8909)
     CiscoCmd,
+    /// Cisco VN-Tag / IEEE 802.1BR (EtherType 0x8926)
+    VnTag,
 }
 
 /// Detect tunnel type from UDP ports

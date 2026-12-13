@@ -42,6 +42,7 @@ use crate::packet::{
         stt::SttPacket,
         teredo::TeredoPacket,
         tzsp::{tzsp_encap, TzspHeader},
+        vntag::VnTagHeader,
         vxlan::{VxlanGpeHeader, VxlanHeader},
     },
     udp::UdpHeader,
@@ -487,6 +488,7 @@ impl<'a> Packet<'a> {
             | EtherProto::QINQ2
             | EtherProto::QINQ3
             | EtherProto::CISCO_CMD
+            | EtherProto::VNTAG
             | EtherProto::PPP_DISC
             | EtherProto::PPP_SES
             | EtherProto::PPP
@@ -832,6 +834,10 @@ impl<'a> Packet<'a> {
             )),
             EtherProto::CISCO_CMD => Ok(NetworkResult::Tunnel(
                 NextLayer::Tunnel(TunnelType::CiscoCmd),
+                buf,
+            )),
+            EtherProto::VNTAG => Ok(NetworkResult::Tunnel(
+                NextLayer::Tunnel(TunnelType::VnTag),
                 buf,
             )),
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
@@ -1206,6 +1212,14 @@ impl<'a> Packet<'a> {
                 Ok((
                     TunnelLayer::CiscoCmd(cmd),
                     NextLayer::Network(cmd.protocol()),
+                    rest,
+                ))
+            }
+            TunnelType::VnTag => {
+                let (vntag, rest) = VnTagHeader::from_bytes(buf)?;
+                Ok((
+                    TunnelLayer::VnTag(vntag),
+                    NextLayer::Network(vntag.protocol()),
                     rest,
                 ))
             }

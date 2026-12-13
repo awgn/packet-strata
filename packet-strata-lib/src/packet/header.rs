@@ -37,6 +37,7 @@ use super::tunnel::pptp::PptpGreHeaderOpt;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
 use super::tunnel::tzsp::TzspHeaderOpt;
+use super::tunnel::vntag::VnTagHeader;
 use super::tunnel::vxlan::{VxlanGpeHeader, VxlanHeader};
 use super::udp::UdpHeader;
 
@@ -151,6 +152,9 @@ pub enum Header<'a> {
     /// Cisco TrustSec MetaData (CMD / SGT) header
     CiscoCmd(CiscoCmdHeaderOpt<'a>),
 
+    /// Cisco VN-Tag / IEEE 802.1BR header
+    VnTag(&'a VnTagHeader),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -215,6 +219,7 @@ impl<'a> Header<'a> {
             Header::HpErm(_) => "HP-ERM",
             Header::Vlan(_) => "802.1Q",
             Header::CiscoCmd(_) => "Cisco-CMD",
+            Header::VnTag(_) => "VN-Tag",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -267,6 +272,7 @@ impl<'a> Header<'a> {
                 | Header::HpErm(_)
                 | Header::Vlan(_)
                 | Header::CiscoCmd(_)
+                | Header::VnTag(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -314,6 +320,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::HpErm(h) => f.debug_tuple("HpErm").field(h).finish(),
             Header::Vlan(h) => f.debug_tuple("Vlan").field(h).finish(),
             Header::CiscoCmd(h) => f.debug_tuple("CiscoCmd").field(h).finish(),
+            Header::VnTag(h) => f.debug_tuple("VnTag").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -361,6 +368,7 @@ impl std::fmt::Display for Header<'_> {
             Header::HpErm(h) => write!(f, "{}", h),
             Header::Vlan(h) => write!(f, "{}", h),
             Header::CiscoCmd(h) => write!(f, "{}", h),
+            Header::VnTag(h) => write!(f, "{}", h),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -699,6 +707,7 @@ pub enum TunnelLayer<'a> {
     HpErm(&'a HpErmHeader),
     Vlan(&'a Ether8021qHeader),
     CiscoCmd(CiscoCmdHeaderOpt<'a>),
+    VnTag(&'a VnTagHeader),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -810,6 +819,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::HpErm(h) => write!(f, "{}", h),
             TunnelLayer::Vlan(h) => write!(f, "{}", h),
             TunnelLayer::CiscoCmd(h) => write!(f, "{}", h),
+            TunnelLayer::VnTag(h) => write!(f, "{}", h),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),
