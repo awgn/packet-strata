@@ -114,7 +114,7 @@ use super::arp::ArpHeader;
 use super::detect::{
     detect_gre_variant, detect_udp_tunnel, is_stt_port, resolve_mpls_inner, NextLayer, TunnelType,
 };
-use super::ether::EtherHeader;
+use super::ether::{Ether8021qHeader, EtherHeader};
 // Re-export Header and UnknownProto for API compatibility
 pub use super::header::{Header, UnknownProto};
 use super::icmp::IcmpHeader;
@@ -126,6 +126,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::sctp::SctpHeader;
 use super::sll::{SllHeader, Sllv2Header};
 use super::tcp::TcpHeader;
+use super::tunnel::cmd::CiscoCmdHeader;
 use super::tunnel::erspan::{ErspanHeader, ErspanType3Header};
 use super::tunnel::etherip::{is_etherip_header, EtherIpHeader};
 use super::tunnel::geneve::GeneveHeader;
@@ -343,7 +344,7 @@ impl<'a> PacketIter<'a> {
                     return LinkType::Ethernet;
                 }
                 0x0806 | 0x8035 | 0x8100 | 0x88A8 | 0x88E7 | 0x8847 | 0x8848 | 0x8863 | 0x8864
-                | 0x88A4 | 0x88AB | 0x9100 | 0x9200 | 0x9300 => {
+                | 0x88A4 | 0x88AB | 0x8909 | 0x8926 | 0x894F | 0x9100 | 0x9200 | 0x9300 => {
                     return LinkType::Ethernet;
                 }
                 _ => {}
@@ -593,11 +594,20 @@ impl<'a> PacketIter<'a> {
                 // Transparent Ethernet Bridging - inner Ethernet frame
                 self.parse_ethernet()
             }
-            EtherProto::VLAN_8021AH | EtherProto::VLAN_8021AD => {
-                // PBB (Provider Backbone Bridge / MAC-in-MAC)
-                // 0x88E7 = I-Tag (802.1ah), 0x88A8 = B-Tag (802.1ad)
+            EtherProto::VLAN_8021AH => {
+                // PBB (Provider Backbone Bridge / MAC-in-MAC) I-Tag (0x88E7)
                 self.parse_tunnel(TunnelType::Pbb(ether_proto))
             }
+            EtherProto::VLAN_8021AD if self.remaining.get(2..4) == Some(&[0x88, 0xE7]) => {
+                // PBB B-Tag (0x88A8) followed by I-Tag (0x88E7)
+                self.parse_tunnel(TunnelType::Pbb(ether_proto))
+            }
+            EtherProto::VLAN_8021Q
+            | EtherProto::VLAN_8021AD
+            | EtherProto::QINQ1
+            | EtherProto::QINQ2
+            | EtherProto::QINQ3 => self.parse_tunnel(TunnelType::Vlan),
+            EtherProto::CISCO_CMD => self.parse_tunnel(TunnelType::CiscoCmd),
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
                 // PPPoE Discovery (0x8863) or Session (0x8864)
                 self.parse_tunnel(TunnelType::Pppoe)
@@ -1048,6 +1058,30 @@ impl<'a> PacketIter<'a> {
                         NextLayer::Link(LinkType::Ethernet)
                     };
                     Some(Ok(Header::HpErm(erm)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::Vlan => match Ether8021qHeader::from_bytes(self.remaining) {
+                Ok((vlan, rest)) => {
+                    let next_proto = vlan.protocol();
+                    self.remaining = rest;
+                    self.next_layer = NextLayer::Network(next_proto);
+                    Some(Ok(Header::Vlan(vlan)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::CiscoCmd => match CiscoCmdHeader::from_bytes(self.remaining) {
+                Ok((cmd, rest)) => {
+                    let next_proto = cmd.protocol();
+                    self.remaining = rest;
+                    self.next_layer = NextLayer::Network(next_proto);
+                    Some(Ok(Header::CiscoCmd(cmd)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

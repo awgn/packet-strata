@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use crate::packet::ether::EthAddr;
 
 use super::arp::ArpHeaderFull;
-use super::ether::EtherHeaderVlan;
+use super::ether::{Ether8021qHeader, EtherHeaderVlan};
 use super::icmp::IcmpHeader;
 use super::icmp6::Icmp6Header;
 use super::ipv4::Ipv4HeaderOpt;
@@ -18,6 +18,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::sctp::SctpHeader;
 use super::sll::{SllHeader, Sllv2Header};
 use super::tcp::TcpHeaderOpt;
+use super::tunnel::cmd::CiscoCmdHeaderOpt;
 use super::tunnel::erspan::ErspanHeader;
 use super::tunnel::etherip::EtherIpHeader;
 use super::tunnel::geneve::GeneveHeaderOpt;
@@ -144,6 +145,12 @@ pub enum Header<'a> {
     /// HP Encapsulated Remote Mirroring (HP ERM) header
     HpErm(&'a HpErmHeader),
 
+    /// Standalone IEEE 802.1Q VLAN tag appearing after an L2 shim
+    Vlan(&'a Ether8021qHeader),
+
+    /// Cisco TrustSec MetaData (CMD / SGT) header
+    CiscoCmd(CiscoCmdHeaderOpt<'a>),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -206,6 +213,8 @@ impl<'a> Header<'a> {
             Header::Erspan(_) => "ERSPAN",
             Header::Tzsp(_) => "TZSP",
             Header::HpErm(_) => "HP-ERM",
+            Header::Vlan(_) => "802.1Q",
+            Header::CiscoCmd(_) => "Cisco-CMD",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -256,6 +265,8 @@ impl<'a> Header<'a> {
                 | Header::Erspan(_)
                 | Header::Tzsp(_)
                 | Header::HpErm(_)
+                | Header::Vlan(_)
+                | Header::CiscoCmd(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -301,6 +312,8 @@ impl std::fmt::Debug for Header<'_> {
             Header::Erspan(h) => f.debug_tuple("Erspan").field(h).finish(),
             Header::Tzsp(h) => f.debug_tuple("Tzsp").field(h).finish(),
             Header::HpErm(h) => f.debug_tuple("HpErm").field(h).finish(),
+            Header::Vlan(h) => f.debug_tuple("Vlan").field(h).finish(),
+            Header::CiscoCmd(h) => f.debug_tuple("CiscoCmd").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -346,6 +359,8 @@ impl std::fmt::Display for Header<'_> {
             Header::Erspan(h) => write!(f, "{}", h),
             Header::Tzsp(h) => write!(f, "{}", h),
             Header::HpErm(h) => write!(f, "{}", h),
+            Header::Vlan(h) => write!(f, "{}", h),
+            Header::CiscoCmd(h) => write!(f, "{}", h),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -682,6 +697,8 @@ pub enum TunnelLayer<'a> {
     Erspan(ErspanHeader<'a>),
     Tzsp(TzspHeaderOpt<'a>),
     HpErm(&'a HpErmHeader),
+    Vlan(&'a Ether8021qHeader),
+    CiscoCmd(CiscoCmdHeaderOpt<'a>),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -791,6 +808,8 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::Erspan(h) => write!(f, "{}", h),
             TunnelLayer::Tzsp(h) => write!(f, "{}", h),
             TunnelLayer::HpErm(h) => write!(f, "{}", h),
+            TunnelLayer::Vlan(h) => write!(f, "{}", h),
+            TunnelLayer::CiscoCmd(h) => write!(f, "{}", h),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),

@@ -10,7 +10,7 @@ use crate::packet::{
         detect_gre_variant, detect_udp_tunnel, is_stt_port, resolve_mpls_inner, NextLayer,
         TunnelType,
     },
-    ether::{EtherHeader, EtherHeaderVlan},
+    ether::{Ether8021qHeader, EtherHeader, EtherHeaderVlan},
     header::{LinkLayer, NetworkLayer, NetworkTunnelLayer, TransportLayer, TunnelLayer},
     icmp::IcmpHeader,
     icmp6::Icmp6Header,
@@ -23,6 +23,7 @@ use crate::packet::{
     sll::{SllHeader, Sllv2Header},
     tcp::TcpHeader,
     tunnel::{
+        cmd::CiscoCmdHeader,
         erspan::{ErspanHeader, ErspanType3Header},
         etherip::{is_etherip_header, EtherIpHeader},
         geneve::GeneveHeader,
@@ -479,8 +480,13 @@ impl<'a> Packet<'a> {
             EtherProto::MPLS_UC
             | EtherProto::MPLS_MC
             | EtherProto::TEB
+            | EtherProto::VLAN_8021Q
             | EtherProto::VLAN_8021AH
             | EtherProto::VLAN_8021AD
+            | EtherProto::QINQ1
+            | EtherProto::QINQ2
+            | EtherProto::QINQ3
+            | EtherProto::CISCO_CMD
             | EtherProto::PPP_DISC
             | EtherProto::PPP_SES
             | EtherProto::PPP
@@ -806,13 +812,28 @@ impl<'a> Packet<'a> {
                     buf,
                 ))
             }
-            EtherProto::VLAN_8021AH | EtherProto::VLAN_8021AD => {
-                // PBB (Provider Backbone Bridge / MAC-in-MAC)
+            EtherProto::VLAN_8021AH => Ok(NetworkResult::Tunnel(
+                NextLayer::Tunnel(TunnelType::Pbb(ether_proto)),
+                buf,
+            )),
+            EtherProto::VLAN_8021AD if buf.get(2..4) == Some(&[0x88, 0xE7]) => {
                 Ok(NetworkResult::Tunnel(
                     NextLayer::Tunnel(TunnelType::Pbb(ether_proto)),
                     buf,
                 ))
             }
+            EtherProto::VLAN_8021Q
+            | EtherProto::VLAN_8021AD
+            | EtherProto::QINQ1
+            | EtherProto::QINQ2
+            | EtherProto::QINQ3 => Ok(NetworkResult::Tunnel(
+                NextLayer::Tunnel(TunnelType::Vlan),
+                buf,
+            )),
+            EtherProto::CISCO_CMD => Ok(NetworkResult::Tunnel(
+                NextLayer::Tunnel(TunnelType::CiscoCmd),
+                buf,
+            )),
             EtherProto::PPP_DISC | EtherProto::PPP_SES => {
                 // PPPoE Discovery (0x8863) or Session (0x8864)
                 Ok(NetworkResult::Tunnel(
@@ -1171,6 +1192,22 @@ impl<'a> Packet<'a> {
                     NextLayer::Link(LinkType::Ethernet)
                 };
                 Ok((TunnelLayer::HpErm(erm), next, rest))
+            }
+            TunnelType::Vlan => {
+                let (vlan, rest) = Ether8021qHeader::from_bytes(buf)?;
+                Ok((
+                    TunnelLayer::Vlan(vlan),
+                    NextLayer::Network(vlan.protocol()),
+                    rest,
+                ))
+            }
+            TunnelType::CiscoCmd => {
+                let (cmd, rest) = CiscoCmdHeader::from_bytes(buf)?;
+                Ok((
+                    TunnelLayer::CiscoCmd(cmd),
+                    NextLayer::Network(cmd.protocol()),
+                    rest,
+                ))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

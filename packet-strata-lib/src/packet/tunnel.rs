@@ -102,6 +102,7 @@
 //! | 0x8847/0x8848 | MPLS |
 //! | 0x88E7/0x88A8 | PBB |
 
+pub mod cmd;
 pub mod erspan;
 pub mod etherip;
 pub mod geneve;

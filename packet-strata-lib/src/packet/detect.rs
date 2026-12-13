@@ -79,6 +79,10 @@ pub(crate) enum TunnelType {
     Tzsp,
     /// HP ProCurve / ArubaOS-Switch Encapsulated Remote Mirroring (UDP port 7932)
     HpErm,
+    /// Inline 802.1Q / QinQ VLAN tag appearing after an L2 shim (e.g., VN-Tag or Cisco CMD)
+    Vlan,
+    /// Cisco TrustSec MetaData / SGT (EtherType 0x8909)
+    CiscoCmd,
 }
 
 /// Detect tunnel type from UDP ports

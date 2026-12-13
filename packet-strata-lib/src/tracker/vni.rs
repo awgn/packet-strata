@@ -228,6 +228,9 @@ pub enum VniLayer {
         is_tagged: bool,
         endpoints: [IpAddr; 2],
     },
+
+    /// Cisco TrustSec MetaData (`EtherType 0x8909`) carrying a 16-bit Security Group Tag (`SGT`).
+    CiscoCmd { sgt: u16 },
 }
 
 impl fmt::Display for VniLayer {
@@ -390,6 +393,7 @@ impl fmt::Display for VniLayer {
                     vlan, is_tagged, endpoints[0], endpoints[1]
                 )
             }
+            Self::CiscoCmd { sgt } => write!(f, "cisco-cmd(sgt:{})", sgt),
         }
     }
 }
@@ -537,6 +541,12 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                 vlan: erm.vlan(),
                 is_tagged: erm.is_tagged(),
                 endpoints,
+            }),
+            TunnelLayer::Vlan(vlan) => Ok(VniLayer::Vlan {
+                vid: vlan.vlan_id(),
+            }),
+            TunnelLayer::CiscoCmd(cmd) => Ok(VniLayer::CiscoCmd {
+                sgt: cmd.sgt().unwrap_or(0),
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

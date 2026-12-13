@@ -249,6 +249,7 @@ crate::protocol_constants! {
         PRP = 0x88FB;
         CFM = 0x8902;
         FCOE = 0x8906;
+        CISCO_CMD = 0x8909;
         TDLS = 0x890D;
         FIP = 0x8914;
         ROCE = 0x8915;
