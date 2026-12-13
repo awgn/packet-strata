@@ -536,26 +536,44 @@ impl<'a> Gtpv1HeaderOpt<'a> {
 
     /// Returns an iterator over extension headers
     pub fn extension_headers(&self) -> Gtpv1ExtensionIter<'a> {
-        let ext_data = if self.header.has_optional_fields() && self.raw_options.len() >= 4 {
-            // Extension headers start after the 4-byte optional fields
-            // But the actual extension data comes from the payload portion
-            // The next_extension_type tells us if there are extensions
-            if self.has_extension_headers() {
-                // The raw_options only contains the 4 optional bytes
-                // Extensions would be in the payload, which we don't have direct access to here
-                // This is a limitation - extensions are actually part of the "length" field content
-                &[] as &[u8]
-            } else {
-                &[] as &[u8]
-            }
+        let ext_data = if self.has_extension_headers() && self.raw_options.len() > 4 {
+            &self.raw_options[4..]
         } else {
-            &[] as &[u8]
+            &[]
         };
 
         Gtpv1ExtensionIter {
             data: ext_data,
             next_type: self.next_extension_type().unwrap_or(0),
         }
+    }
+
+    /// Extracts the 6-bit 5G QoS Flow Identifier (QFI) from a PDU Session Container
+    /// (`0x85`, 3GPP TS 38.415) extension header if present.
+    pub fn pdu_session_qfi(&self) -> Option<u8> {
+        self.extension_headers().find_map(|ext| {
+            if ext.extension_type == Gtpv1ExtensionType::PduSessionContainer
+                && ext.content.len() >= 2
+            {
+                Some(ext.content[1] & 0x3F)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Extracts the 4-bit 5G PDU Type (`0` = DL, `1` = UL) from a PDU Session Container
+    /// (`0x85`, 3GPP TS 38.415) extension header if present.
+    pub fn pdu_session_type(&self) -> Option<u8> {
+        self.extension_headers().find_map(|ext| {
+            if ext.extension_type == Gtpv1ExtensionType::PduSessionContainer
+                && !ext.content.is_empty()
+            {
+                Some(ext.content[0] >> 4)
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -650,10 +668,32 @@ impl PacketHeader for Gtpv1Header {
         self.message_type
     }
 
-    /// Returns the total header length in bytes (including optional fields)
+    /// Returns the total header length in bytes (including optional fields and extension headers)
     #[inline]
-    fn total_len(&self, _buf: &[u8]) -> usize {
-        self.header_length()
+    fn total_len(&self, buf: &[u8]) -> usize {
+        let base_len = self.header_length();
+        if !self.has_extension() || buf.len() < Self::OPTIONAL_HEADER_LEN {
+            return base_len;
+        }
+
+        let mut next_ext = buf[11];
+        let mut offset = Self::OPTIONAL_HEADER_LEN;
+        for _ in 0..32 {
+            if next_ext == 0 || offset >= buf.len() {
+                break;
+            }
+            let ext_words = buf[offset] as usize;
+            if ext_words == 0 {
+                break;
+            }
+            let ext_len = ext_words * 4;
+            if offset + ext_len > buf.len() {
+                break;
+            }
+            next_ext = buf[offset + ext_len - 1];
+            offset += ext_len;
+        }
+        offset
     }
 
     /// Validates the GTPv1 header

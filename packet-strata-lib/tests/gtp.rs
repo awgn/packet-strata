@@ -1,10 +1,10 @@
 mod common;
 
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use packet_strata::packet::header::{NetworkLayer, TransportLayer, TunnelLayer};
 use packet_strata::packet::iter::{LinkType, PacketIter};
-use packet_strata::packet::tunnel::gtpv1::Gtpv1MessageType;
+use packet_strata::packet::tunnel::gtpv1::{Gtpv1ExtensionType, Gtpv1MessageType};
 use packet_strata::packet::tunnel::gtpv2::Gtpv2MessageType;
 use packet_strata::packet::{Packet, ParseMode};
 use packet_strata::tracker::vni::VniLayer;
@@ -147,4 +147,92 @@ fn test_gtp_pcaps() {
         assert!(pkt.tunnels().len() >= 1);
         assert!(pkt.network().is_some());
     }
+    if let Some((dlt, pkts)) = common::read_pcap_packets("gtpu-5g-pdu-session.pcap") {
+        assert_eq!(pkts.len(), 2);
+        for raw in &pkts {
+            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
+            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
+            assert_eq!(pkt.tunnels().len(), 1);
+            assert!(pkt.transport().is_some());
+        }
+    }
+}
+
+/// Frame 1 (108 bytes) of `pcaps/gtpu-5g-pdu-session.pcap`: 5G UL GTP-U with PDU Session Container (0x85, PDU Type=1, QFI=9) -> IPv4 -> TCP
+#[rustfmt::skip]
+const GTP_5G_UL_PKT: [u8; 108] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0x08, 0x00, 0x45, 0x00,
+    0x00, 0x5e, 0x12, 0x34, 0x40, 0x00, 0x40, 0x11, 0x43, 0x07, 0xc0, 0xa8, 0x32, 0x01, 0xc0, 0xa8,
+    0x32, 0x02, 0x08, 0x68, 0x08, 0x68, 0x00, 0x4a, 0xf9, 0x7f, 0x34, 0xff, 0x00, 0x3a, 0x11, 0x22,
+    0x33, 0x44, 0x00, 0x00, 0x00, 0x85, 0x01, 0x10, 0x09, 0x00, 0x45, 0x00, 0x00, 0x32, 0x12, 0x34,
+    0x40, 0x00, 0x40, 0x06, 0xb4, 0x38, 0x64, 0x40, 0x00, 0x0a, 0x08, 0x08, 0x08, 0x08, 0xc8, 0x22,
+    0x01, 0xbb, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0xc8, 0x50, 0x18, 0xfa, 0xf0, 0xcd, 0xa1,
+    0x00, 0x00, 0x35, 0x67, 0x2d, 0x75, 0x6c, 0x2d, 0x64, 0x61, 0x74, 0x61,
+];
+
+/// Frame 2 (114 bytes) of `pcaps/gtpu-5g-pdu-session.pcap`: 5G DL GTP-U with chained 0x85 (QFI=5) + 0xC0 (PDCP) -> IPv6 -> UDP
+#[rustfmt::skip]
+const GTP_5G_DL_CHAINED_PKT: [u8; 114] = [
+    0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x08, 0x00, 0x45, 0x00,
+    0x00, 0x64, 0x12, 0x34, 0x40, 0x00, 0x40, 0x11, 0x43, 0x01, 0xc0, 0xa8, 0x32, 0x02, 0xc0, 0xa8,
+    0x32, 0x01, 0x08, 0x68, 0x08, 0x68, 0x00, 0x50, 0x3c, 0x7e, 0x36, 0xff, 0x00, 0x40, 0xaa, 0xbb,
+    0xcc, 0xdd, 0x00, 0x2a, 0x00, 0x85, 0x01, 0x00, 0x45, 0xc0, 0x01, 0x04, 0x20, 0x00, 0x60, 0x00,
+    0x00, 0x00, 0x00, 0x0c, 0x11, 0x40, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x27, 0x0f, 0x27, 0x0f, 0x00, 0x0c, 0xff, 0xff, 0x35, 0x67,
+    0x64, 0x6c,
+];
+
+#[test]
+fn test_5g_gtpu_extension_headers_and_qfi_detunneling() {
+    let ul = Packet::from_bytes(&GTP_5G_UL_PKT, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+    assert_eq!(ul.tunnels().len(), 1);
+    match ul.tunnels()[0].tunnel() {
+        TunnelLayer::Gtpv1(gtp) => {
+            assert_eq!(gtp.teid(), 0x11223344);
+            assert_eq!(gtp.pdu_session_type(), Some(1));
+            assert_eq!(gtp.pdu_session_qfi(), Some(9));
+            let exts: Vec<_> = gtp.extension_headers().collect();
+            assert_eq!(exts.len(), 1);
+            assert_eq!(exts[0].extension_type, Gtpv1ExtensionType::PduSessionContainer);
+        }
+        other => panic!("Expected 5G GTP-U, got {:?}", other),
+    }
+    match ul.network() {
+        Some(NetworkLayer::Ipv4(ip)) => {
+            assert_eq!(ip.src_ip(), Ipv4Addr::new(100, 64, 0, 10));
+            assert_eq!(ip.dst_ip(), Ipv4Addr::new(8, 8, 8, 8));
+        }
+        other => panic!("Expected inner IPv4, got {:?}", other),
+    }
+    assert_eq!(ul.data(), b"5g-ul-data");
+
+    let dl = Packet::from_bytes(
+        &GTP_5G_DL_CHAINED_PKT,
+        LinkType::Ethernet,
+        ParseMode::Innermost,
+    )
+    .unwrap();
+    assert_eq!(dl.tunnels().len(), 1);
+    match dl.tunnels()[0].tunnel() {
+        TunnelLayer::Gtpv1(gtp) => {
+            assert_eq!(gtp.teid(), 0xaabbccdd);
+            assert_eq!(gtp.sequence_number(), Some(42));
+            assert_eq!(gtp.pdu_session_type(), Some(0));
+            assert_eq!(gtp.pdu_session_qfi(), Some(5));
+            let exts: Vec<_> = gtp.extension_headers().collect();
+            assert_eq!(exts.len(), 2);
+            assert_eq!(exts[0].extension_type, Gtpv1ExtensionType::PduSessionContainer);
+            assert_eq!(exts[1].extension_type, Gtpv1ExtensionType::PdcpPduNumber);
+        }
+        other => panic!("Expected 5G GTP-U, got {:?}", other),
+    }
+    match dl.network() {
+        Some(NetworkLayer::Ipv6(ip6)) => {
+            assert_eq!(ip6.src_ip(), "2001:db8:50::1".parse::<Ipv6Addr>().unwrap());
+            assert_eq!(ip6.dst_ip(), "2001:db8:50::2".parse::<Ipv6Addr>().unwrap());
+        }
+        other => panic!("Expected inner IPv6, got {:?}", other),
+    }
+    assert_eq!(dl.data(), b"5gdl");
 }
