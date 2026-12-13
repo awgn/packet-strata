@@ -12,6 +12,7 @@ use super::tunnel::{
     l2tp::L2TP_PORT,
     stt::STT_PORT,
     teredo::TEREDO_PORT,
+    tzsp::{is_tzsp_payload, TZSP_PORT},
     vxlan::{VXLAN_GPE_PORT, VXLAN_LEGACY_PORT, VXLAN_PORT},
 };
 
@@ -73,6 +74,8 @@ pub(crate) enum TunnelType {
     Pppoe,
     /// PPP encapsulation (detected from EtherProto::PPP 0x880B, PPPoE Session, or L2TPv2 Data)
     Ppp,
+    /// TZSP packet mirroring (detected from UDP port 37008)
+    Tzsp,
 }
 
 /// Detect tunnel type from UDP ports
@@ -97,6 +100,9 @@ pub(crate) fn detect_udp_tunnel(
         GENEVE_PORT => return Some(TunnelType::Geneve),
         TEREDO_PORT => return Some(TunnelType::Teredo),
         6635 => return Some(TunnelType::Mpls), // MPLS over UDP
+        TZSP_PORT if payload.is_empty() || is_tzsp_payload(payload) => {
+            return Some(TunnelType::Tzsp);
+        }
         L2TP_PORT => return Some(TunnelType::L2tpv2), // L2TPv2 over UDP
         GTPV1_U_PORT => {
             // GTPv1-U user plane

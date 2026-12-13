@@ -142,6 +142,7 @@ use super::tunnel::pppoe::PppoeHeader;
 use super::tunnel::pptp::PptpGreHeader;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
+use super::tunnel::tzsp::{tzsp_encap, TzspHeader};
 use super::tunnel::vxlan::{VxlanGpeHeader, VxlanHeader};
 use super::udp::UdpHeader;
 use super::{HeaderParser, PacketHeaderError};
@@ -1007,6 +1008,30 @@ impl<'a> PacketIter<'a> {
                         NextLayer::Done
                     };
                     Some(Ok(Header::Erspan(erspan)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::Tzsp => match TzspHeader::from_bytes(self.remaining) {
+                Ok((tzsp, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = if !tzsp.has_payload() || rest.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        match tzsp.encap_protocol() {
+                            tzsp_encap::ETHERNET => NextLayer::Link(LinkType::Ethernet),
+                            tzsp_encap::PPP => NextLayer::Tunnel(TunnelType::Ppp),
+                            tzsp_encap::RAW_UO | tzsp_encap::RAW_IP => match rest[0] >> 4 {
+                                4 => NextLayer::Network(EtherProto::IPV4),
+                                6 => NextLayer::Network(EtherProto::IPV6),
+                                _ => NextLayer::Done,
+                            },
+                            _ => NextLayer::Done,
+                        }
+                    };
+                    Some(Ok(Header::Tzsp(tzsp)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

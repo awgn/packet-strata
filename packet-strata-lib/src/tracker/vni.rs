@@ -211,6 +211,14 @@ pub enum VniLayer {
     /// Contains ERSPAN wire version (`0` for Type I, `1` for Type II, `2` for Type III)
     /// and 10-bit Span/Session ID (`0` for Type I).
     Erspan { version: u8, session_id: u16 },
+
+    /// TZSP (TaZmen Sniffer Protocol) packet mirroring (`UDP 37008`)
+    ///
+    /// Contains TZSP encapsulated protocol code and tunnel endpoints.
+    Tzsp {
+        encap_protocol: u16,
+        endpoints: [IpAddr; 2],
+    },
 }
 
 impl fmt::Display for VniLayer {
@@ -352,6 +360,16 @@ impl fmt::Display for VniLayer {
             } => {
                 write!(f, "erspan(v:{} sid:{})", version, session_id)
             }
+            Self::Tzsp {
+                encap_protocol,
+                endpoints,
+            } => {
+                write!(
+                    f,
+                    "tzsp(encap:{} {}↔{})",
+                    encap_protocol, endpoints[0], endpoints[1]
+                )
+            }
         }
     }
 }
@@ -490,6 +508,10 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
             TunnelLayer::Erspan(erspan) => Ok(VniLayer::Erspan {
                 version: erspan.version(),
                 session_id: erspan.session_id(),
+            }),
+            TunnelLayer::Tzsp(tzsp) => endpoints.ok_or(()).map(|endpoints| VniLayer::Tzsp {
+                encap_protocol: tzsp.encap_protocol(),
+                endpoints,
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

@@ -231,6 +231,7 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     29118, // 3GPP SGsAP
     36412, // 3GPP S1AP (4G LTE)
     36422, // 3GPP X2AP
+    37008, // TZSP (TaZmen Sniffer Protocol)
     38412, // 3GPP NGAP (5G NR)
     38422, // 3GPP XnAP
     51820, // WireGuard

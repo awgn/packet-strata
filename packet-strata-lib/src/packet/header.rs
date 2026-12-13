@@ -34,6 +34,7 @@ use super::tunnel::pppoe::PppoeHeader;
 use super::tunnel::pptp::PptpGreHeaderOpt;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
+use super::tunnel::tzsp::TzspHeaderOpt;
 use super::tunnel::vxlan::{VxlanGpeHeader, VxlanHeader};
 use super::udp::UdpHeader;
 
@@ -136,6 +137,9 @@ pub enum Header<'a> {
     /// Cisco ERSPAN (Type I, II, or III) header
     Erspan(ErspanHeader<'a>),
 
+    /// TZSP (TaZmen Sniffer Protocol) header
+    Tzsp(TzspHeaderOpt<'a>),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -196,6 +200,7 @@ impl<'a> Header<'a> {
             Header::L2tpv3(_) => "L2TPv3",
             Header::EtherIp(_) => "EtherIP",
             Header::Erspan(_) => "ERSPAN",
+            Header::Tzsp(_) => "TZSP",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -244,6 +249,7 @@ impl<'a> Header<'a> {
                 | Header::L2tpv3(_)
                 | Header::EtherIp(_)
                 | Header::Erspan(_)
+                | Header::Tzsp(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -287,6 +293,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::L2tpv3(h) => f.debug_tuple("L2TPv3").field(h).finish(),
             Header::EtherIp(h) => f.debug_tuple("EtherIp").field(h).finish(),
             Header::Erspan(h) => f.debug_tuple("Erspan").field(h).finish(),
+            Header::Tzsp(h) => f.debug_tuple("Tzsp").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -330,6 +337,7 @@ impl std::fmt::Display for Header<'_> {
             Header::L2tpv3(h) => write!(f, "{}", h),
             Header::EtherIp(h) => write!(f, "{}", h),
             Header::Erspan(h) => write!(f, "{}", h),
+            Header::Tzsp(h) => write!(f, "{}", h),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -664,6 +672,7 @@ pub enum TunnelLayer<'a> {
     L2tpv3(L2tpv3SessionHeaderCookie<'a>),
     EtherIp(&'a EtherIpHeader),
     Erspan(ErspanHeader<'a>),
+    Tzsp(TzspHeaderOpt<'a>),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -771,6 +780,7 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::L2tpv3(h) => write!(f, "{}", h),
             TunnelLayer::EtherIp(h) => write!(f, "{}", h),
             TunnelLayer::Erspan(h) => write!(f, "{}", h),
+            TunnelLayer::Tzsp(h) => write!(f, "{}", h),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),

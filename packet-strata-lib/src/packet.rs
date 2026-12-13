@@ -39,6 +39,7 @@ use crate::packet::{
         pptp::PptpGreHeader,
         stt::SttPacket,
         teredo::TeredoPacket,
+        tzsp::{tzsp_encap, TzspHeader},
         vxlan::{VxlanGpeHeader, VxlanHeader},
     },
     udp::UdpHeader,
@@ -1142,6 +1143,24 @@ impl<'a> Packet<'a> {
                     NextLayer::Done
                 };
                 Ok((TunnelLayer::Erspan(erspan), next, rest))
+            }
+            TunnelType::Tzsp => {
+                let (tzsp, rest) = TzspHeader::from_bytes(buf)?;
+                let next = if !tzsp.has_payload() || rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    match tzsp.encap_protocol() {
+                        tzsp_encap::ETHERNET => NextLayer::Link(LinkType::Ethernet),
+                        tzsp_encap::PPP => NextLayer::Tunnel(TunnelType::Ppp),
+                        tzsp_encap::RAW_UO | tzsp_encap::RAW_IP => match rest[0] >> 4 {
+                            4 => NextLayer::Network(EtherProto::IPV4),
+                            6 => NextLayer::Network(EtherProto::IPV6),
+                            _ => NextLayer::Done,
+                        },
+                        _ => NextLayer::Done,
+                    }
+                };
+                Ok((TunnelLayer::Tzsp(tzsp), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;
