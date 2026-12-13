@@ -205,6 +205,12 @@ pub enum VniLayer {
     /// Point-to-point Ethernet tunnel with no identifier of its own. Contains only
     /// the tunnel endpoints, sorted so that both directions map to the same layer.
     EtherIp { endpoints: [IpAddr; 2] },
+
+    /// Cisco ERSPAN (Encapsulated Remote Switch Port Analyzer) Type I, II, or III
+    ///
+    /// Contains ERSPAN wire version (`0` for Type I, `1` for Type II, `2` for Type III)
+    /// and 10-bit Span/Session ID (`0` for Type I).
+    Erspan { version: u8, session_id: u16 },
 }
 
 impl fmt::Display for VniLayer {
@@ -340,6 +346,12 @@ impl fmt::Display for VniLayer {
             Self::EtherIp { endpoints } => {
                 write!(f, "etherip({}↔{})", endpoints[0], endpoints[1])
             }
+            Self::Erspan {
+                version,
+                session_id,
+            } => {
+                write!(f, "erspan(v:{} sid:{})", version, session_id)
+            }
         }
     }
 }
@@ -474,6 +486,10 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                 // directions of the tunnel produce the same layer
                 endpoints.sort();
                 VniLayer::EtherIp { endpoints }
+            }),
+            TunnelLayer::Erspan(erspan) => Ok(VniLayer::Erspan {
+                version: erspan.version(),
+                session_id: erspan.session_id(),
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

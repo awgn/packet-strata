@@ -126,6 +126,7 @@ use super::protocol::{EtherProto, IpProto};
 use super::sctp::SctpHeader;
 use super::sll::{SllHeader, Sllv2Header};
 use super::tcp::TcpHeader;
+use super::tunnel::erspan::{ErspanHeader, ErspanType3Header};
 use super::tunnel::etherip::{is_etherip_header, EtherIpHeader};
 use super::tunnel::geneve::GeneveHeader;
 use super::tunnel::gre::GreHeader;
@@ -603,6 +604,14 @@ impl<'a> PacketIter<'a> {
                 // PPP encapsulation (0x880B, 0x0007, 0x0008)
                 self.parse_tunnel(TunnelType::Ppp)
             }
+            EtherProto::ERSPAN => {
+                if self.remaining.first().is_some_and(|b| (b >> 4) == 1) {
+                    self.parse_tunnel(TunnelType::ErspanII)
+                } else {
+                    self.parse_tunnel(TunnelType::ErspanI)
+                }
+            }
+            EtherProto::ERSPAN_III => self.parse_tunnel(TunnelType::ErspanIII),
             _ => {
                 // Unknown network protocol
                 let header = Header::Unknown {
@@ -795,13 +804,22 @@ impl<'a> PacketIter<'a> {
             TunnelType::Gre => match GreHeader::from_bytes(self.remaining) {
                 Ok((gre, rest)) => {
                     let inner_proto = gre.protocol_type();
+                    let has_seq = gre.has_sequence();
+                    self.remaining = rest;
 
-                    // Check if this is NVGRE (Ethernet over GRE) or standard GRE
-                    if inner_proto == EtherProto::TEB {
-                        self.remaining = rest;
+                    if rest.is_empty() {
+                        self.next_layer = NextLayer::Done;
+                    } else if inner_proto == EtherProto::TEB {
                         self.next_layer = NextLayer::Link(LinkType::Ethernet);
+                    } else if inner_proto == EtherProto::ERSPAN {
+                        self.next_layer = if has_seq {
+                            NextLayer::Tunnel(TunnelType::ErspanII)
+                        } else {
+                            NextLayer::Tunnel(TunnelType::ErspanI)
+                        };
+                    } else if inner_proto == EtherProto::ERSPAN_III {
+                        self.next_layer = NextLayer::Tunnel(TunnelType::ErspanIII);
                     } else {
-                        self.remaining = rest;
                         self.next_layer = NextLayer::Network(inner_proto);
                     }
                     Some(Ok(Header::Gre(gre)))
@@ -937,6 +955,58 @@ impl<'a> PacketIter<'a> {
                         NextLayer::Link(LinkType::Ethernet)
                     };
                     Some(Ok(Header::EtherIp(etherip)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::ErspanI => {
+                let (erspan, rest) = ErspanHeader::parse_type1(self.remaining);
+                self.remaining = rest;
+                self.next_layer = if rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    NextLayer::Link(LinkType::Ethernet)
+                };
+                Some(Ok(Header::Erspan(erspan)))
+            }
+            TunnelType::ErspanII => match ErspanHeader::parse_type2(self.remaining) {
+                Ok((erspan, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = if rest.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        NextLayer::Link(LinkType::Ethernet)
+                    };
+                    Some(Ok(Header::Erspan(erspan)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::ErspanIII => match ErspanHeader::parse_type3(self.remaining) {
+                Ok((erspan, rest)) => {
+                    let ft = match &erspan {
+                        ErspanHeader::TypeIII(v) => v.frame_type(),
+                        _ => ErspanType3Header::FRAME_TYPE_ETHERNET,
+                    };
+                    self.remaining = rest;
+                    self.next_layer = if rest.is_empty() {
+                        NextLayer::Done
+                    } else if ft == ErspanType3Header::FRAME_TYPE_ETHERNET {
+                        NextLayer::Link(LinkType::Ethernet)
+                    } else if ft == ErspanType3Header::FRAME_TYPE_IP {
+                        match rest[0] >> 4 {
+                            4 => NextLayer::Network(EtherProto::IPV4),
+                            6 => NextLayer::Network(EtherProto::IPV6),
+                            _ => NextLayer::Done,
+                        }
+                    } else {
+                        NextLayer::Done
+                    };
+                    Some(Ok(Header::Erspan(erspan)))
                 }
                 Err(e) => {
                     self.next_layer = NextLayer::Done;

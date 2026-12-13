@@ -23,6 +23,7 @@ use crate::packet::{
     sll::{SllHeader, Sllv2Header},
     tcp::TcpHeader,
     tunnel::{
+        erspan::{ErspanHeader, ErspanType3Header},
         etherip::{is_etherip_header, EtherIpHeader},
         geneve::GeneveHeader,
         gre::GreHeader,
@@ -621,8 +622,16 @@ impl<'a> Packet<'a> {
                 NextLayer::Tunnel(tunnel_type) => {
                     let (tun, next, rest) = Self::parse_tunnel(remaining, tunnel_type)?;
 
-                    // Wrap tunnel with outer IP (if available)
-                    let ip_tunnel = if let Some(outer) = outer_ip_for_tunnel.take() {
+                    // Wrap tunnel with outer IP (if available). Keep `outer_ip_for_tunnel`
+                    // alive when chaining directly into another tunnel header under the same
+                    // outer IP (e.g., GRE -> ERSPAN).
+                    let ip_tunnel = if matches!(next, NextLayer::Tunnel(_)) {
+                        if let Some(ref outer) = outer_ip_for_tunnel {
+                            NetworkTunnelLayer::new(outer.clone(), tun)
+                        } else {
+                            NetworkTunnelLayer::new_l2(tun)
+                        }
+                    } else if let Some(outer) = outer_ip_for_tunnel.take() {
                         NetworkTunnelLayer::new(outer, tun)
                     } else {
                         // Layer 2 tunnel (e.g., PBB) without IP encapsulation
@@ -816,6 +825,18 @@ impl<'a> Packet<'a> {
                     buf,
                 ))
             }
+            EtherProto::ERSPAN => {
+                let tt = if buf.first().is_some_and(|b| (b >> 4) == 1) {
+                    TunnelType::ErspanII
+                } else {
+                    TunnelType::ErspanI
+                };
+                Ok(NetworkResult::Tunnel(NextLayer::Tunnel(tt), buf))
+            }
+            EtherProto::ERSPAN_III => Ok(NetworkResult::Tunnel(
+                NextLayer::Tunnel(TunnelType::ErspanIII),
+                buf,
+            )),
             _ => {
                 // Unknown network protocol - stop parsing
                 Ok(NetworkResult::Done(buf))
@@ -998,6 +1019,14 @@ impl<'a> Packet<'a> {
                     NextLayer::Done
                 } else if inner_proto == EtherProto::TEB {
                     NextLayer::Link(LinkType::Ethernet)
+                } else if inner_proto == EtherProto::ERSPAN {
+                    if gre.has_sequence() {
+                        NextLayer::Tunnel(TunnelType::ErspanII)
+                    } else {
+                        NextLayer::Tunnel(TunnelType::ErspanI)
+                    }
+                } else if inner_proto == EtherProto::ERSPAN_III {
+                    NextLayer::Tunnel(TunnelType::ErspanIII)
                 } else {
                     NextLayer::Network(inner_proto)
                 };
@@ -1074,6 +1103,45 @@ impl<'a> Packet<'a> {
                     NextLayer::Link(LinkType::Ethernet)
                 };
                 Ok((TunnelLayer::EtherIp(etherip), next, rest))
+            }
+            TunnelType::ErspanI => {
+                let (erspan, rest) = ErspanHeader::parse_type1(buf);
+                let next = if rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    NextLayer::Link(LinkType::Ethernet)
+                };
+                Ok((TunnelLayer::Erspan(erspan), next, rest))
+            }
+            TunnelType::ErspanII => {
+                let (erspan, rest) = ErspanHeader::parse_type2(buf)?;
+                let next = if rest.is_empty() {
+                    NextLayer::Done
+                } else {
+                    NextLayer::Link(LinkType::Ethernet)
+                };
+                Ok((TunnelLayer::Erspan(erspan), next, rest))
+            }
+            TunnelType::ErspanIII => {
+                let (erspan, rest) = ErspanHeader::parse_type3(buf)?;
+                let ft = match &erspan {
+                    ErspanHeader::TypeIII(v) => v.frame_type(),
+                    _ => ErspanType3Header::FRAME_TYPE_ETHERNET,
+                };
+                let next = if rest.is_empty() {
+                    NextLayer::Done
+                } else if ft == ErspanType3Header::FRAME_TYPE_ETHERNET {
+                    NextLayer::Link(LinkType::Ethernet)
+                } else if ft == ErspanType3Header::FRAME_TYPE_IP {
+                    match rest[0] >> 4 {
+                        4 => NextLayer::Network(EtherProto::IPV4),
+                        6 => NextLayer::Network(EtherProto::IPV6),
+                        _ => NextLayer::Done,
+                    }
+                } else {
+                    NextLayer::Done
+                };
+                Ok((TunnelLayer::Erspan(erspan), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

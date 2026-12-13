@@ -195,6 +195,7 @@ crate::protocol_constants! {
         LOOP = 0x0060;
         PUP = 0x0200;
         PUPAT = 0x0201;
+        ERSPAN_III = 0x22EB;
         #[default] IPV4 = 0x0800;
         X25 = 0x0805;
         ARP = 0x0806;
@@ -237,6 +238,7 @@ crate::protocol_constants! {
         IEEE_802_EX1 = 0x88B5;
         GOOSE = 0x88B8;
         SV = 0x88BA;
+        ERSPAN = 0x88BE;
         TIPC = 0x88CA;
         LLDP = 0x88CC;
         MRP = 0x88E3;
