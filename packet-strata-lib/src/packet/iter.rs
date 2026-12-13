@@ -136,6 +136,7 @@ use super::tunnel::geneve::GeneveHeader;
 use super::tunnel::gre::GreHeader;
 use super::tunnel::gtpv1::Gtpv1Header;
 use super::tunnel::gtpv2::Gtpv2Header;
+use super::tunnel::gue::GueHeader;
 use super::tunnel::hp_erm::HpErmHeader;
 use super::tunnel::ipip::IpipTunnel;
 use super::tunnel::l2tp::{L2tpv2Header, L2tpv3SessionHeader};
@@ -1165,6 +1166,35 @@ impl<'a> PacketIter<'a> {
                     }
                 }
             }
+            TunnelType::Gue => match GueHeader::parse(self.remaining) {
+                Ok((gue, rest)) => {
+                    self.remaining = rest;
+                    self.next_layer = match &gue {
+                        GueHeader::Variant0(v0) if v0.is_control() || rest.is_empty() => {
+                            NextLayer::Done
+                        }
+                        GueHeader::Variant0(v0) => match v0.protocol() {
+                            IpProto::IP_ENCAP => NextLayer::Network(EtherProto::IPV4),
+                            IpProto::IPV6 => NextLayer::Network(EtherProto::IPV6),
+                            IpProto::ETHERNET => NextLayer::Link(LinkType::Ethernet),
+                            IpProto::MPLS_IN_IP => NextLayer::Tunnel(TunnelType::Mpls),
+                            other => NextLayer::Transport(other),
+                        },
+                        GueHeader::Variant1 { ip_version: 4 } => {
+                            NextLayer::Network(EtherProto::IPV4)
+                        }
+                        GueHeader::Variant1 { ip_version: 6 } => {
+                            NextLayer::Network(EtherProto::IPV6)
+                        }
+                        GueHeader::Variant1 { .. } => NextLayer::Done,
+                    };
+                    Some(Ok(Header::Gue(gue)))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
             TunnelType::Nvgre => match NvgreHeader::from_bytes(self.remaining) {
                 Ok((nvgre, rest)) => {
                     self.remaining = rest;

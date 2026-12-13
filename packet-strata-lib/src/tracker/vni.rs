@@ -248,6 +248,14 @@ pub enum VniLayer {
     ///
     /// Contains the Aruba BSSID index (`0..=23`); outer endpoints are recorded by the preceding [`VniLayer::Gre`].
     ArubaWlan { bssid_index: u8 },
+
+    /// Generic UDP Encapsulation (`UDP 6080`)
+    ///
+    /// Contains optional 32-bit Virtual Network ID (`VNID`) and tunnel endpoints.
+    Gue {
+        vnid: Option<u32>,
+        endpoints: [IpAddr; 2],
+    },
 }
 
 impl fmt::Display for VniLayer {
@@ -422,6 +430,13 @@ impl fmt::Display for VniLayer {
                 rid, wbid, endpoints[0], endpoints[1]
             ),
             Self::ArubaWlan { bssid_index } => write!(f, "aruba-wlan(idx:{})", bssid_index),
+            Self::Gue { vnid, endpoints } => {
+                write!(f, "gue(")?;
+                if let Some(id) = vnid {
+                    write!(f, "vnid:0x{:x} ", id)?;
+                }
+                write!(f, "{}↔{})", endpoints[0], endpoints[1])
+            }
         }
     }
 }
@@ -590,6 +605,13 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
             }),
             TunnelLayer::ArubaWlan(aruba) => Ok(VniLayer::ArubaWlan {
                 bssid_index: aruba.bssid_index,
+            }),
+            TunnelLayer::Gue(gue) => endpoints.ok_or(()).map(|mut endpoints| {
+                let vnid = gue.vnid();
+                if vnid.is_none() {
+                    endpoints.sort();
+                }
+                VniLayer::Gue { vnid, endpoints }
             }),
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel

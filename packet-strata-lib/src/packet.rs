@@ -32,6 +32,7 @@ use crate::packet::{
         gre::GreHeader,
         gtpv1::Gtpv1Header,
         gtpv2::Gtpv2Header,
+        gue::GueHeader,
         hp_erm::HpErmHeader,
         ipip::IpipTunnel,
         l2tp::{L2tpv2Header, L2tpv3SessionHeader},
@@ -1265,6 +1266,25 @@ impl<'a> Packet<'a> {
                     _ => NextLayer::Done,
                 };
                 Ok((TunnelLayer::ArubaWlan(aruba), next, rest))
+            }
+            TunnelType::Gue => {
+                let (gue, rest) = GueHeader::parse(buf)?;
+                let next = match &gue {
+                    GueHeader::Variant0(v0) if v0.is_control() || rest.is_empty() => {
+                        NextLayer::Done
+                    }
+                    GueHeader::Variant0(v0) => match v0.protocol() {
+                        IpProto::IP_ENCAP => NextLayer::Network(EtherProto::IPV4),
+                        IpProto::IPV6 => NextLayer::Network(EtherProto::IPV6),
+                        IpProto::ETHERNET => NextLayer::Link(LinkType::Ethernet),
+                        IpProto::MPLS_IN_IP => NextLayer::Tunnel(TunnelType::Mpls),
+                        other => NextLayer::Transport(other),
+                    },
+                    GueHeader::Variant1 { ip_version: 4 } => NextLayer::Network(EtherProto::IPV4),
+                    GueHeader::Variant1 { ip_version: 6 } => NextLayer::Network(EtherProto::IPV6),
+                    GueHeader::Variant1 { .. } => NextLayer::Done,
+                };
+                Ok((TunnelLayer::Gue(gue), next, rest))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

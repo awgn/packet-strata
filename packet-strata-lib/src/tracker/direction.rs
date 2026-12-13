@@ -198,6 +198,7 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     5984,  // CouchDB
     5985,  // WinRM HTTP
     5986,  // WinRM HTTPS
+    6080,  // GUE (Generic UDP Encapsulation)
     6081,  // Geneve
     6379,  // Redis
     6443,  // Kubernetes API Server

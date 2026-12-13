@@ -455,6 +455,7 @@ crate::protocol_constants! {
         SHIM6 = 140;
         WESP = 141;
         ROHC = 142;
+        ETHERNET = 143;
         #[default] ANY = 255;
 }
 

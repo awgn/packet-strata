@@ -11,6 +11,7 @@ use super::tunnel::{
     geneve::GENEVE_PORT,
     gre::GRE_IN_UDP_PORT,
     gtpv1::{GTPV1_C_PORT, GTPV1_U_PORT},
+    gue::{is_gue_payload, GUE_PORT},
     hp_erm::HP_ERM_PORT,
     l2tp::L2TP_PORT,
     stt::STT_PORT,
@@ -91,6 +92,8 @@ pub(crate) enum TunnelType {
     Capwap,
     /// Aruba WLAN IEEE 802.11 over GRE (`0x8200..=0x8370`), carrying the BSSID index
     ArubaWlan(u8),
+    /// Generic UDP Encapsulation (`UDP 6080`)
+    Gue,
 }
 
 /// Detect tunnel type from UDP ports
@@ -113,6 +116,9 @@ pub(crate) fn detect_udp_tunnel(
         }
         VXLAN_GPE_PORT => return Some(TunnelType::VxlanGpe),
         GRE_IN_UDP_PORT => return Some(detect_gre_variant(payload)),
+        GUE_PORT if payload.is_empty() || is_gue_payload(payload) => {
+            return Some(TunnelType::Gue);
+        }
         GENEVE_PORT => return Some(TunnelType::Geneve),
         TEREDO_PORT => return Some(TunnelType::Teredo),
         6635 => return Some(TunnelType::Mpls), // MPLS over UDP

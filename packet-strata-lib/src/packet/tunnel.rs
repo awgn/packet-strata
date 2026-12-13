@@ -111,6 +111,7 @@ pub mod geneve;
 pub mod gre;
 pub mod gtpv1;
 pub mod gtpv2;
+pub mod gue;
 pub mod hp_erm;
 pub mod ipip;
 pub mod l2tp;
