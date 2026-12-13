@@ -76,6 +76,7 @@ pub struct LocalStats {
     pub aruba_wlan: u64,
     pub gue: u64,
     pub nsh: u64,
+    pub srv6: u64,
     pub pbb: u64,
     pub stt: u64,
     pub pptp: u64,
@@ -157,6 +158,7 @@ impl LocalStats {
         flush_counter!(aruba_wlan);
         flush_counter!(gue);
         flush_counter!(nsh);
+        flush_counter!(srv6);
         flush_counter!(pbb);
         flush_counter!(stt);
         flush_counter!(pptp);
@@ -239,6 +241,7 @@ pub struct Stats {
     pub aruba_wlan: AtomicU64,
     pub gue: AtomicU64,
     pub nsh: AtomicU64,
+    pub srv6: AtomicU64,
     pub pbb: AtomicU64,
     pub stt: AtomicU64,
     pub pptp: AtomicU64,
@@ -300,6 +303,7 @@ impl Stats {
             + self.get(&self.aruba_wlan)
             + self.get(&self.gue)
             + self.get(&self.nsh)
+            + self.get(&self.srv6)
             + self.get(&self.pbb)
             + self.get(&self.stt)
             + self.get(&self.pptp)
@@ -447,6 +451,9 @@ impl Display for Stats {
             }
             if self.get(&self.nsh) > 0 {
                 writeln!(f, "  NSH: {}", self.get(&self.nsh))?;
+            }
+            if self.get(&self.srv6) > 0 {
+                writeln!(f, "  SRv6: {}", self.get(&self.srv6))?;
             }
             if self.get(&self.pbb) > 0 {
                 writeln!(f, "  PBB: {}", self.get(&self.pbb))?;

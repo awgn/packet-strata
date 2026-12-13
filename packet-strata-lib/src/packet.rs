@@ -43,6 +43,7 @@ use crate::packet::{
         ppp::PppHeader,
         pppoe::PppoeHeader,
         pptp::PptpGreHeader,
+        srv6::{locate_srh_in_packet, Srv6FixedHeader},
         stt::SttPacket,
         teredo::TeredoPacket,
         tzsp::{tzsp_encap, TzspHeader},
@@ -409,6 +410,16 @@ impl<'a> Packet<'a> {
                     mode,
                 );
             }
+            if ip_proto == IpProto::ETHERNET && remaining.len() >= 14 {
+                return Self::from_bytes_tunnel(
+                    link,
+                    Some(net),
+                    None,
+                    NextLayer::Tunnel(TunnelType::Srv6Red),
+                    remaining,
+                    mode,
+                );
+            }
             if ip_proto == IpProto::ETHERIP && is_etherip_header(remaining) {
                 return Self::from_bytes_tunnel(
                     link,
@@ -443,7 +454,12 @@ impl<'a> Packet<'a> {
             EtherProto::IPV6 => {
                 let (ipv6, rest) = Ipv6Header::from_bytes(remaining)?;
                 let next_proto = ipv6.upper_protocol();
-                if next_proto != IpProto::IP_ENCAP && next_proto != IpProto::IPV6 {
+                let has_srh = locate_srh_in_packet(remaining, &ipv6).is_some();
+                if !has_srh
+                    && next_proto != IpProto::IP_ENCAP
+                    && next_proto != IpProto::IPV6
+                    && next_proto != IpProto::ETHERNET
+                {
                     return Self::parse_transport_fast(
                         link,
                         NetworkLayer::Ipv6(ipv6),
@@ -456,7 +472,11 @@ impl<'a> Packet<'a> {
                     return Ok(Packet {
                         link,
                         arp: None,
-                        network: None,
+                        network: if has_srh || next_proto == IpProto::ETHERNET {
+                            Some(NetworkLayer::Ipv6(ipv6))
+                        } else {
+                            None
+                        },
                         transport: None,
                         tunnel: SmallVec::new(),
                         data: rest,
@@ -655,9 +675,12 @@ impl<'a> Packet<'a> {
 
                     tunnel.push(ip_tunnel);
 
-                    // If we're continuing to parse inner packet, reset network tracking
-                    network = None;
-                    transport = None;
+                    // If we're continuing to parse an inner packet, reset network/transport tracking
+                    // (keep outer network when inline SRv6 H.Insert transitions to L4 Transport).
+                    if !matches!(next, NextLayer::Transport(_)) {
+                        network = None;
+                        transport = None;
+                    }
 
                     next_layer = next;
                     remaining = rest;
@@ -774,6 +797,16 @@ impl<'a> Packet<'a> {
             EtherProto::IPV6 => {
                 let (ipv6, rest) = Ipv6Header::from_bytes(buf)?;
                 let next_proto = ipv6.upper_protocol();
+                if let Some((srh_buf, skip_after_srh)) = locate_srh_in_packet(buf, &ipv6) {
+                    return Ok(NetworkResult::Network(
+                        NetworkLayer::Ipv6(ipv6),
+                        NextLayer::Tunnel(TunnelType::Srv6 {
+                            skip_after_srh,
+                            upper_proto: next_proto,
+                        }),
+                        srh_buf,
+                    ));
+                }
 
                 if next_proto == IpProto::IP_ENCAP {
                     // IPv4-in-IPv6 (IP4in6) tunnel
@@ -999,6 +1032,15 @@ impl<'a> Packet<'a> {
                 }
                 Ok(TransportResult::Tunnel(
                     NextLayer::Tunnel(TunnelType::EtherIp),
+                    buf,
+                ))
+            }
+            IpProto::ETHERNET => {
+                if mode == ParseMode::Outermost || buf.len() < 14 {
+                    return Ok(TransportResult::Done(buf));
+                }
+                Ok(TransportResult::Tunnel(
+                    NextLayer::Tunnel(TunnelType::Srv6Red),
                     buf,
                 ))
             }
@@ -1304,6 +1346,33 @@ impl<'a> Packet<'a> {
                     }
                 };
                 Ok((TunnelLayer::Nsh(nsh), next, rest))
+            }
+            TunnelType::Srv6 {
+                skip_after_srh,
+                upper_proto,
+            } => {
+                let (srh, after_srh) = Srv6FixedHeader::from_bytes(buf)?;
+                let payload = after_srh.get(skip_after_srh..).unwrap_or(&[]);
+                let next = if payload.is_empty() {
+                    NextLayer::Done
+                } else {
+                    match upper_proto {
+                        IpProto::IP_ENCAP => NextLayer::Network(EtherProto::IPV4),
+                        IpProto::IPV6 => NextLayer::Network(EtherProto::IPV6),
+                        IpProto::ETHERNET => NextLayer::Link(LinkType::Ethernet),
+                        IpProto::MPLS_IN_IP => NextLayer::Tunnel(TunnelType::Mpls),
+                        other => NextLayer::Transport(other),
+                    }
+                };
+                Ok((TunnelLayer::Srv6(Some(srh)), next, payload))
+            }
+            TunnelType::Srv6Red => {
+                let next = if buf.len() >= 14 {
+                    NextLayer::Link(LinkType::Ethernet)
+                } else {
+                    NextLayer::Done
+                };
+                Ok((TunnelLayer::Srv6(None), next, buf))
             }
             TunnelType::Nvgre => {
                 let (nvgre, rest) = NvgreHeader::from_bytes(buf)?;

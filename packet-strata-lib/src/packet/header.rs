@@ -38,6 +38,7 @@ use super::tunnel::pbb::PbbHeader;
 use super::tunnel::ppp::PppHeader;
 use super::tunnel::pppoe::PppoeHeader;
 use super::tunnel::pptp::PptpGreHeaderOpt;
+use super::tunnel::srv6::Srv6Header;
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
 use super::tunnel::tzsp::TzspHeaderOpt;
@@ -171,6 +172,9 @@ pub enum Header<'a> {
     /// Network Service Header (NSH, RFC 8300)
     Nsh(NshHeaderOpt<'a>),
 
+    /// SRv6 (Segment Routing over IPv6, RFC 8754 / RFC 8986) header (`None` for Reduced SRH)
+    Srv6(Option<Srv6Header<'a>>),
+
     /// NVGRE header (Network Virtualization using GRE)
     Nvgre(&'a NvgreHeader),
 
@@ -240,6 +244,7 @@ impl<'a> Header<'a> {
             Header::ArubaWlan(_) => "Aruba-WLAN",
             Header::Gue(_) => "GUE",
             Header::Nsh(_) => "NSH",
+            Header::Srv6(_) => "SRv6",
             Header::Nvgre(_) => "NVGRE",
             Header::Pbb(_) => "PBB",
             Header::Stt(_) => "STT",
@@ -297,6 +302,7 @@ impl<'a> Header<'a> {
                 | Header::ArubaWlan(_)
                 | Header::Gue(_)
                 | Header::Nsh(_)
+                | Header::Srv6(_)
                 | Header::Nvgre(_)
                 | Header::Pbb(_)
                 | Header::Stt(_)
@@ -349,6 +355,7 @@ impl std::fmt::Debug for Header<'_> {
             Header::ArubaWlan(h) => f.debug_tuple("ArubaWlan").field(h).finish(),
             Header::Gue(h) => f.debug_tuple("Gue").field(h).finish(),
             Header::Nsh(h) => f.debug_tuple("Nsh").field(h).finish(),
+            Header::Srv6(h) => f.debug_tuple("Srv6").field(h).finish(),
             Header::Nvgre(h) => f.debug_tuple("Nvgre").field(h).finish(),
             Header::Pbb(h) => f.debug_tuple("Pbb").field(h).finish(),
             Header::Stt(h) => f.debug_tuple("Stt").field(h).finish(),
@@ -401,6 +408,8 @@ impl std::fmt::Display for Header<'_> {
             Header::ArubaWlan(h) => write!(f, "{}", h),
             Header::Gue(h) => write!(f, "{}", h),
             Header::Nsh(h) => write!(f, "{}", h),
+            Header::Srv6(Some(h)) => write!(f, "{}", h),
+            Header::Srv6(None) => write!(f, "SRv6 reduced-srh"),
             Header::Nvgre(h) => write!(f, "{}", h),
             Header::Pbb(h) => write!(f, "{}", h),
             Header::Stt(h) => write!(f, "{}", h),
@@ -744,6 +753,7 @@ pub enum TunnelLayer<'a> {
     ArubaWlan(ArubaWlanHeader),
     Gue(GueHeader<'a>),
     Nsh(NshHeaderOpt<'a>),
+    Srv6(Option<Srv6Header<'a>>),
     Nvgre(&'a NvgreHeader),
     Pbb(PbbHeader),
     Stt(SttPacket<'a>),
@@ -860,6 +870,8 @@ impl std::fmt::Display for TunnelLayer<'_> {
             TunnelLayer::ArubaWlan(h) => write!(f, "{}", h),
             TunnelLayer::Gue(h) => write!(f, "{}", h),
             TunnelLayer::Nsh(h) => write!(f, "{}", h),
+            TunnelLayer::Srv6(Some(h)) => write!(f, "{}", h),
+            TunnelLayer::Srv6(None) => write!(f, "SRv6 reduced-srh"),
             TunnelLayer::Nvgre(h) => write!(f, "{}", h),
             TunnelLayer::Pbb(h) => write!(f, "{}", h),
             TunnelLayer::Stt(h) => write!(f, "{}", h),

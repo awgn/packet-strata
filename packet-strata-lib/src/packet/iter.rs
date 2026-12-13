@@ -147,6 +147,7 @@ use super::tunnel::pbb::PbbHeader;
 use super::tunnel::ppp::PppHeader;
 use super::tunnel::pppoe::PppoeHeader;
 use super::tunnel::pptp::PptpGreHeader;
+use super::tunnel::srv6::{locate_srh_in_packet, Srv6FixedHeader};
 use super::tunnel::stt::SttPacket;
 use super::tunnel::teredo::TeredoPacket;
 use super::tunnel::tzsp::{tzsp_encap, TzspHeader};
@@ -556,31 +557,40 @@ impl<'a> PacketIter<'a> {
         }
 
         match ether_proto {
-            EtherProto::IPV6 => match Ipv6Header::from_bytes(self.remaining) {
-                Ok((ipv6, rest)) => {
-                    // For IPv6, find the upper layer protocol
-                    // Fast path: no extension headers
-                    let next_proto = ipv6.upper_protocol();
-                    self.remaining = rest;
-                    // Common case first: transport protocol
-                    if next_proto != IpProto::IP_ENCAP && next_proto != IpProto::IPV6 {
-                        self.next_layer = NextLayer::Transport(next_proto);
-                        Some(Ok(Header::Ipv6(ipv6)))
-                    } else if next_proto == IpProto::IP_ENCAP {
-                        // Rare: IPv4-in-IPv6 (IP4in6) tunnel
-                        self.next_layer = NextLayer::Network(EtherProto::IPV4);
-                        Some(Ok(Header::Ipip(IpipTunnel::ip4in6(ipv6))))
-                    } else {
-                        // Rare: IPv6-in-IPv6 (IP6Tnl) tunnel
-                        self.next_layer = NextLayer::Network(EtherProto::IPV6);
-                        Some(Ok(Header::Ipip(IpipTunnel::ip6tnl(ipv6))))
+            EtherProto::IPV6 => {
+                let orig = self.remaining;
+                match Ipv6Header::from_bytes(orig) {
+                    Ok((ipv6, rest)) => {
+                        let next_proto = ipv6.upper_protocol();
+                        if let Some((srh_buf, skip_after_srh)) = locate_srh_in_packet(orig, &ipv6) {
+                            self.remaining = srh_buf;
+                            self.next_layer = NextLayer::Tunnel(TunnelType::Srv6 {
+                                skip_after_srh,
+                                upper_proto: next_proto,
+                            });
+                            return Some(Ok(Header::Ipv6(ipv6)));
+                        }
+                        self.remaining = rest;
+                        // Common case first: transport protocol
+                        if next_proto != IpProto::IP_ENCAP && next_proto != IpProto::IPV6 {
+                            self.next_layer = NextLayer::Transport(next_proto);
+                            Some(Ok(Header::Ipv6(ipv6)))
+                        } else if next_proto == IpProto::IP_ENCAP {
+                            // Rare: IPv4-in-IPv6 (IP4in6) tunnel
+                            self.next_layer = NextLayer::Network(EtherProto::IPV4);
+                            Some(Ok(Header::Ipip(IpipTunnel::ip4in6(ipv6))))
+                        } else {
+                            // Rare: IPv6-in-IPv6 (IP6Tnl) tunnel
+                            self.next_layer = NextLayer::Network(EtherProto::IPV6);
+                            Some(Ok(Header::Ipip(IpipTunnel::ip6tnl(ipv6))))
+                        }
+                    }
+                    Err(e) => {
+                        self.next_layer = NextLayer::Done;
+                        Some(Err(e))
                     }
                 }
-                Err(e) => {
-                    self.next_layer = NextLayer::Done;
-                    Some(Err(e))
-                }
-            },
+            }
             EtherProto::ARP => match ArpHeader::from_bytes(self.remaining) {
                 Ok((arp, rest)) => {
                     self.remaining = rest;
@@ -751,6 +761,10 @@ impl<'a> PacketIter<'a> {
             IpProto::ETHERIP if is_etherip_header(self.remaining) => {
                 // EtherIP (protocol 97); other header values fall through to Unknown
                 self.parse_tunnel(TunnelType::EtherIp)
+            }
+            IpProto::ETHERNET => {
+                // RFC 8986 Ethernet encapsulation (e.g. SRv6 Reduced SRH H.Encaps.Red)
+                self.parse_tunnel(TunnelType::Srv6Red)
             }
             IpProto::IPV6_NONXT => {
                 // No next header - we're done
@@ -1216,6 +1230,39 @@ impl<'a> PacketIter<'a> {
                     Some(Err(e))
                 }
             },
+            TunnelType::Srv6 {
+                skip_after_srh,
+                upper_proto,
+            } => match Srv6FixedHeader::from_bytes(self.remaining) {
+                Ok((srh, after_srh)) => {
+                    let payload = after_srh.get(skip_after_srh..).unwrap_or(&[]);
+                    self.remaining = payload;
+                    self.next_layer = if payload.is_empty() {
+                        NextLayer::Done
+                    } else {
+                        match upper_proto {
+                            IpProto::IP_ENCAP => NextLayer::Network(EtherProto::IPV4),
+                            IpProto::IPV6 => NextLayer::Network(EtherProto::IPV6),
+                            IpProto::ETHERNET => NextLayer::Link(LinkType::Ethernet),
+                            IpProto::MPLS_IN_IP => NextLayer::Tunnel(TunnelType::Mpls),
+                            other => NextLayer::Transport(other),
+                        }
+                    };
+                    Some(Ok(Header::Srv6(Some(srh))))
+                }
+                Err(e) => {
+                    self.next_layer = NextLayer::Done;
+                    Some(Err(e))
+                }
+            },
+            TunnelType::Srv6Red => {
+                self.next_layer = if self.remaining.len() >= 14 {
+                    NextLayer::Link(LinkType::Ethernet)
+                } else {
+                    NextLayer::Done
+                };
+                Some(Ok(Header::Srv6(None)))
+            }
             TunnelType::Nvgre => match NvgreHeader::from_bytes(self.remaining) {
                 Ok((nvgre, rest)) => {
                     self.remaining = rest;

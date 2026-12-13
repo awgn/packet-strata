@@ -261,6 +261,15 @@ pub enum VniLayer {
     ///
     /// Contains 24-bit Service Path Identifier (`SPI`) and 8-bit Service Index (`SI`).
     Nsh { spi: u32, si: u8 },
+
+    /// Segment Routing over IPv6 (SRv6, RFC 8754 & RFC 8986)
+    ///
+    /// Contains the target 128-bit SRv6 SID (`Segment List[0]`, or outer `dst_ip` for Reduced SRH)
+    /// and outer tunnel endpoints.
+    Srv6 {
+        sid: Ipv6Addr,
+        endpoints: [IpAddr; 2],
+    },
 }
 
 impl fmt::Display for VniLayer {
@@ -443,6 +452,9 @@ impl fmt::Display for VniLayer {
                 write!(f, "{}↔{})", endpoints[0], endpoints[1])
             }
             Self::Nsh { spi, si } => write!(f, "nsh(spi:{} si:{})", spi, si),
+            Self::Srv6 { sid, endpoints } => {
+                write!(f, "srv6(sid:{} {}↔{})", sid, endpoints[0], endpoints[1])
+            }
         }
     }
 }
@@ -623,6 +635,19 @@ impl TryFrom<&NetworkTunnelLayer<'_>> for VniLayer {
                 spi: nsh.service_path_id(),
                 si: nsh.service_index(),
             }),
+            TunnelLayer::Srv6(opt_srh) => {
+                let endpoints = endpoints.ok_or(())?;
+                let sid = match (opt_srh.and_then(|s| s.final_segment()), ip_tunnel.outer()) {
+                    (Some(final_sid), _) => final_sid,
+                    (None, Some(NetworkLayer::Ipv6(ipv6))) => ipv6.dst_ip(),
+                    _ => {
+                        let mut sorted = endpoints;
+                        sorted.sort();
+                        return Ok(VniLayer::EtherIp { endpoints: sorted });
+                    }
+                };
+                Ok(VniLayer::Srv6 { sid, endpoints })
+            }
             TunnelLayer::Ipip(ipip) => {
                 // IPIP tunnels have access to outer IP headers embedded in the tunnel
                 match ipip.outer_header() {

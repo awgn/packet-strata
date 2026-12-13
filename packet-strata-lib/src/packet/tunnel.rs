@@ -122,6 +122,7 @@ pub mod pbb;
 pub mod ppp;
 pub mod pppoe;
 pub mod pptp;
+pub mod srv6;
 pub mod stt;
 pub mod teredo;
 pub mod tzsp;

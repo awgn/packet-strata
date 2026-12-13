@@ -96,6 +96,13 @@ pub(crate) enum TunnelType {
     Gue,
     /// Network Service Header (`EtherType 0x894F`, RFC 8300)
     Nsh,
+    /// SRv6 Segment Routing Header (RFC 8754) with trailing extension skip and upper protocol
+    Srv6 {
+        skip_after_srh: usize,
+        upper_proto: IpProto,
+    },
+    /// Reduced SRv6 / RFC 8986 Ethernet-in-IPv6 (`IpProto::ETHERNET = 143` without SRH)
+    Srv6Red,
 }
 
 /// Detect tunnel type from UDP ports
