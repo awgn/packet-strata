@@ -19,8 +19,8 @@
 //! │ Phase 1: packet-strata (L2/L3/L4 Flow Tracking & Direction)     │
 //! │  1. Extract 5-tuple + VNI stack (`Tuple::from_packet`)          │
 //! │  2. Lookup or insert in LRU table via `Symmetric<T>`            │
-//! │  3. Infer initial flow orientation & `Confidence` (`Low`/`High`)│
-//! │  4. Refine `Low` confidence flows on late L4 handshakes         │
+//! │  3. Infer orientation & `OrientationConfidence` (`Low`..`Confirmed`)│
+//! │  4. Refine heuristic (`Low`/`Medium`) flows on late L4 handshakes │
 //! │  5. Update `FlowTiming`, `FlowMetrics`, `IpState`, `TcpState`   │
 //! └─────────────────────────────────────────────────────────────────┘
 //!                                  │
@@ -126,12 +126,14 @@
 //!         dir: PacketDirection,
 //!         base: &mut FlowBase<T>,
 //!     ) {
-//!         if pkt.data().starts_with(b"GET ") {
+//!         if pkt.data().starts_with(b"GET ") && base.confidence.is_heuristic() {
 //!             self.detected_http = true;
 //!             // An HTTP GET request always travels from Client -> Server (Upwards).
-//!             // If Phase 1 provisionally classified this packet as Downwards, flip the flow!
+//!             // Override or lock heuristic orientations (`Low` / `Medium`) without touching L4 `SYN` (`High`):
 //!             if dir != PacketDirection::Upwards {
 //!                 base.flip_direction();
+//!             } else {
+//!                 base.confirm_direction();
 //!             }
 //!         }
 //!     }

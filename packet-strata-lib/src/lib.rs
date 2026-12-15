@@ -7,8 +7,10 @@
 //!   tunnel stack (`pkt.tunnels()`), and innermost (or outermost) network/transport headers and payload.
 //! - [`PacketIter`](packet::iter::PacketIter): streams every header layer sequentially from outermost
 //!   link layer through arbitrary tunnel encapsulations down to the innermost transport header.
-//! - [`tracker`]: tracks IPv4/IPv6 flows (`FlowTrackerV4` / `FlowTrackerV6`) isolated by full
-//!   virtual network stacks ([`VniLayer`](tracker::vni::VniLayer) / [`VniMapper`](tracker::vni::VniMapper)).
+//! - [`tracker`]: tracks IPv4/IPv6/Ethernet flows (`FlowTrackerV4` / `FlowTrackerV6` / `FlowTrackerEth`)
+//!   isolated by full virtual network stacks ([`VniLayer`](tracker::vni::VniLayer) /
+//!   [`VniMapper`](tracker::vni::VniMapper)), orienting each flow client → server with a 4-level
+//!   [`OrientationConfidence`](tracker::direction::OrientationConfidence) (`Low < Medium < High < Confirmed`).
 //!
 //! See [`packet::tunnel`] for the complete table of supported overlay, carrier, wireless, L2 shim,
 //! and packet-mirroring protocols (VXLAN, VXLAN-GBP, VXLAN-GPE, Geneve, GUE, GRE / NVGRE / GRE-in-UDP,

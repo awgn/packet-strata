@@ -1,13 +1,13 @@
-//! Pure L4 packet direction and confidence inference
+//! Pure L4 packet direction and orientation confidence inference
 //!
 //! This module implements a zero-DPI, purely Layer-4 direction inference engine that
 //! classifies packets into [`PacketDirection::Upwards`] (Client $\rightarrow$ Server) or
-//! [`PacketDirection::Downwards`] (Server $\rightarrow$ Client) along with a two-level
-//! [`Confidence`] (`High` or `Low`).
+//! [`PacketDirection::Downwards`] (Server $\rightarrow$ Client) along with a four-level
+//! [`OrientationConfidence`] (`Low < Medium < High < Confirmed`).
 //!
 //! # Inference Hierarchy
 //!
-//! 1. **Authoritative L4 Protocol Signals ([`Confidence::High`])**:
+//! 1. **Authoritative L4 Protocol Signals ([`OrientationConfidence::High`])**:
 //!    - **TCP**: `SYN` (without `ACK`) is always `Upwards`; `SYN-ACK` is always `Downwards`.
 //!    - **SCTP (RFC 4960)**: `Verification Tag == 0` or control chunks `INIT`, `COOKIE-ECHO`,
 //!      `SHUTDOWN` are `Upwards`; `INIT-ACK`, `COOKIE-ACK`, `SHUTDOWN-ACK`, `SHUTDOWN-COMPLETE`
@@ -16,30 +16,35 @@
 //!    - **ICMPv4 / ICMPv6**: Echo/Timestamp/Address/Neighbor/Router requests & solicitations are
 //!      `Upwards`; replies & advertisements are `Downwards`.
 //!
-//! 2. **5-Tier OS-Aware Port Ranking ([`Confidence::High`] across distinct tiers)**:
+//! 2. **5-Tier OS-Aware Port Ranking ([`OrientationConfidence::Medium`] across distinct tiers)**:
 //!    When no L4 handshake flag is present (e.g. mid-stream TCP/SCTP or general UDP), ports are
 //!    mapped into 5 priority tiers (`0` = highest server likelihood, `4` = highest ephemeral client likelihood):
 //!
 //!    | Rank | Port Range / Category | Rationale |
 //!    |------|-----------------------|-----------|
-//!    | `0`  | `0..=1024` (System / Well-Known) | Privileged IANA system ports (HTTP `80`, HTTPS `443`, DNS `53`, SSH `22`, etc.) |
-//!    | `1`  | Core Registered Service Ports (`> 1024`) | O(1) compile-time bitmap of major server ports (MySQL `3306`, PostgreSQL `5432`, Redis `6379`, Telco S1AP `36412` / NGAP `38412`, WireGuard `51820`, etc.) |
+//!    | `0`  | `0..=1024` (System / Well-Known) | Privileged IANA system ports (HTTP `80`, HTTPS `443`, DNS `53`, SSH `22`, Modbus `502`, etc.) |
+//!    | `1`  | Core Registered Service Ports (`> 1024`) | O(1) compile-time bitmap of major IT, Telco, and ICS/OT server ports (MySQL `3306`, PostgreSQL `5432`, Redis `6379`, Telco S1AP `36412` / NGAP `38412`, EtherNet/IP `44818`, BACnet `47808`, gRPC `50051`, WireGuard `51820`, etc.) |
 //!    | `2`  | `1025..=32767` (Lower Registered) | Below the Linux ephemeral boundary (`32768`); never allocated as ephemeral client ports by modern OSes |
 //!    | `3`  | `32768..=49151` (Linux / Android Ephemeral) | Default Linux kernel `ip_local_port_range` (`32768..=60999`) |
 //!    | `4`  | `49152..=65535` (IANA / Windows / macOS / BSD Ephemeral) | RFC 6335 dynamic/private client port range |
 //!
-//! 3. **Same-Tier Tie-Breaker ([`Confidence::Low`])**:
+//! 3. **Same-Tier Tie-Breaker ([`OrientationConfidence::Low`])**:
 //!    If both ports fall into the exact same tier (e.g. two ephemeral ports `50000` and `55000`),
 //!    the first-seen packet sender is provisionally treated as the client ([`PacketDirection::Upwards`])
-//!    with [`Confidence::Low`], signaling that stateful L4 tracking or an external Phase 2 DPI engine
-//!    may flip the flow on subsequent packets.
+//!    with [`OrientationConfidence::Low`].
+//!
+//! Both [`Low`](OrientationConfidence::Low) and [`Medium`](OrientationConfidence::Medium) are
+//! heuristics ([`OrientationConfidence::is_heuristic`]): stateful L4 tracking may refine them to
+//! [`High`](OrientationConfidence::High) on a late handshake packet, and an external Phase 2 DPI engine
+//! may override or lock them to [`Confirmed`](OrientationConfidence::Confirmed) without touching flows
+//! whose client was genuinely observed at L4 (`High`).
 //!
 //! # Example
 //!
 //! ```
 //! use packet_strata::packet::iter::LinkType;
 //! use packet_strata::packet::{Packet, ParseMode};
-//! use packet_strata::tracker::direction::{Confidence, PacketDirection};
+//! use packet_strata::tracker::direction::{OrientationConfidence, PacketDirection};
 //!
 //! // Ethernet + IPv4 + UDP response from DNS Server (1.1.1.1:53 -> 10.0.0.1:50000)
 //! let raw = [
@@ -57,7 +62,8 @@
 //! let (dir, confidence) = PacketDirection::infer_with_confidence(&pkt);
 //!
 //! assert_eq!(dir, PacketDirection::Downwards);
-//! assert_eq!(confidence, Confidence::High);
+//! assert_eq!(confidence, OrientationConfidence::Medium);
+//! assert!(confidence.is_heuristic());
 //! ```
 
 use crate::packet::{
@@ -94,16 +100,48 @@ const LINUX_EPHEMERAL_START: u16 = 32768;
 /// dynamic/ephemeral client ports (`49152..=65535`).
 const IANA_EPHEMERAL_START: u16 = 49152;
 
-/// Represents the confidence level of a packet/flow direction inference.
+/// Confidence and authority level of a packet or flow's client-to-server orientation.
+///
+/// Variants are ordered monotonically from weakest heuristic to strongest authority
+/// (`Low < Medium < High < Confirmed`), allowing callers such as a Phase 2 DPI engine
+/// to override heuristic orientations (`confidence < OrientationConfidence::High`, or
+/// `confidence.is_heuristic()`) while leaving authoritative L4 handshakes (`High`) and
+/// previously confirmed DPI decisions (`Confirmed`) untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Confidence {
+pub enum OrientationConfidence {
     #[default]
-    /// Direction is uncertain (e.g. same port rank tie-breaker `source > dest`, or symmetric ports).
-    /// Stateful flow tracking or an external DPI engine can confirm or flip the flow direction on subsequent packets.
+    /// Provisional fallback: same port tier, symmetric ports, or L3 protocol without ports
+    /// (the sender of the first packet seen is provisionally treated as the client).
     Low,
-    /// Direction is certain (L4 handshake flags, SCTP control chunks, ICMP, DHCP, or distinct port ranks).
+    /// Port-tier heuristic: the two ports fall into distinct tiers of the 5-tier OS-aware
+    /// port ranking, without an observed L4 handshake.
+    Medium,
+    /// Authoritative L4 protocol signal observed on the wire (TCP `SYN`/`SYN-ACK`, SCTP control
+    /// chunk or `vtag == 0`, ICMP/ICMPv6 request/reply, or fixed DHCP/DHCPv6 port pair).
     High,
+    /// Explicitly set or confirmed by an external caller / Phase 2 DPI engine via
+    /// [`FlowBase::flip_direction`](crate::tracker::flow::FlowBase::flip_direction) or
+    /// [`FlowBase::confirm_direction`](crate::tracker::flow::FlowBase::confirm_direction).
+    Confirmed,
+}
+
+impl OrientationConfidence {
+    /// Returns `true` if the orientation was inferred heuristically (`Low` or `Medium`)
+    /// without observing an authoritative L4 handshake or external DPI confirmation.
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_heuristic(self) -> bool {
+        matches!(self, Self::Low | Self::Medium)
+    }
+
+    /// Returns `true` if the orientation is backed by an authoritative L4 signal (`High`)
+    /// or was explicitly locked by an external caller / DPI engine (`Confirmed`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_authoritative(self) -> bool {
+        matches!(self, Self::High | Self::Confirmed)
+    }
 }
 
 /// Represents the direction of a packet in a flow.
@@ -144,15 +182,18 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     1813,  // RADIUS Acct
     1883,  // MQTT
     1900,  // SSDP / UPnP
+    1911,  // Niagara Fox (ICS)
     2049,  // NFS
     2083,  // cPanel SSL
     2123,  // GTP-C
     2152,  // GTP-U
     2181,  // ZooKeeper
+    2222,  // EtherNet/IP implicit I/O / SSH Alt
     2375,  // Docker
     2376,  // Docker TLS
     2379,  // etcd client
     2380,  // etcd peer
+    2404,  // IEC 60870-5-104 (SCADA)
     2427,  // MGCP
     2525,  // SMTP Alt
     2727,  // MGCP Call Agent
@@ -178,6 +219,8 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     4754,  // GRE-in-UDP (RFC 8086)
     4789,  // VXLAN
     4790,  // VXLAN-GPE
+    4840,  // OPC UA (ICS)
+    4911,  // Niagara Fox TLS (ICS)
     5000,  // UPnP / Docker Registry
     5044,  // Logstash Beats
     5060,  // SIP
@@ -204,7 +247,9 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     6081,  // Geneve
     6379,  // Redis
     6443,  // Kubernetes API Server
+    6635,  // MPLS-in-UDP (RFC 7510)
     6650,  // Apache Pulsar
+    7471,  // STT (Stateless Transport Tunneling)
     7932,  // HP ERM (Remote Mirroring)
     8000,  // HTTP Alt
     8008,  // HTTP Alt
@@ -233,14 +278,24 @@ const REGISTERED_SERVICE_PORTS: &[u16] = &[
     10250, // Kubelet API
     11211, // Memcached
     15672, // RabbitMQ Management
+    18245, // GE SRTP (ICS)
+    18246, // GE SRTP (ICS)
+    20000, // DNP3 (SCADA)
     26257, // CockroachDB
     27017, // MongoDB
     29118, // 3GPP SGsAP
+    34962, // PROFINET RT Unicast
+    34963, // PROFINET RT Multicast
+    34964, // PROFINET Context Manager
     36412, // 3GPP S1AP (4G LTE)
     36422, // 3GPP X2AP
     37008, // TZSP (TaZmen Sniffer Protocol)
     38412, // 3GPP NGAP (5G NR)
     38422, // 3GPP XnAP
+    44818, // EtherNet/IP explicit messaging (CIP)
+    47808, // BACnet/IP
+    48898, // Beckhoff TwinCAT ADS
+    50051, // gRPC
     51820, // WireGuard
 ];
 
@@ -265,41 +320,33 @@ impl PacketDirection {
         Self::infer_with_confidence(pkt).0
     }
 
-    /// Infers both the direction of a packet and the two-level `Confidence` (`High` or `Low`)
-    /// using purely L4 transport headers (TCP SYN/SYN-ACK, SCTP control chunks, ICMP/ICMPv6 types,
-    /// DHCP port pairs) and the 5-tier OS-aware port rank hierarchy.
+    /// Infers both the direction of a packet and its [`OrientationConfidence`] (`Low`, `Medium`,
+    /// or `High`) using L4 transport headers (TCP SYN/SYN-ACK, SCTP control chunks, ICMP/ICMPv6
+    /// types, DHCP port pairs) and the 5-tier OS-aware port rank hierarchy.
     #[inline]
-    pub fn infer_with_confidence(pkt: &Packet<'_>) -> (PacketDirection, Confidence) {
+    pub fn infer_with_confidence(pkt: &Packet<'_>) -> (PacketDirection, OrientationConfidence) {
         match pkt.transport() {
-            Some(TransportLayer::Tcp(tcp)) => {
-                if let Some(dir) = Self::infer_tcp_l4(tcp) {
-                    (dir, Confidence::High)
-                } else {
-                    Self::infer_direction_from_ports(tcp.src_port(), tcp.dst_port())
-                        .unwrap_or((PacketDirection::Upwards, Confidence::Low))
-                }
-            }
+            Some(TransportLayer::Tcp(tcp)) => match Self::infer_tcp_l4(tcp) {
+                Some(dir) => (dir, OrientationConfidence::High),
+                None => Self::infer_direction_from_ports(tcp.src_port(), tcp.dst_port()),
+            },
             Some(TransportLayer::Udp(udp)) => {
                 let src = udp.src_port();
                 let dst = udp.dst_port();
-                if let Some(dir) = Self::infer_udp_l4(src, dst) {
-                    (dir, Confidence::High)
-                } else {
-                    Self::infer_direction_from_ports(src, dst)
-                        .unwrap_or((PacketDirection::Upwards, Confidence::Low))
+                match Self::infer_udp_l4(src, dst) {
+                    Some(dir) => (dir, OrientationConfidence::High),
+                    None => Self::infer_direction_from_ports(src, dst),
                 }
             }
-            Some(TransportLayer::Sctp(sctp)) => {
-                if let Some(dir) = Self::infer_sctp_l4(sctp, pkt.data()) {
-                    (dir, Confidence::High)
-                } else {
-                    Self::infer_direction_from_ports(sctp.src_port(), sctp.dst_port())
-                        .unwrap_or((PacketDirection::Upwards, Confidence::Low))
-                }
+            Some(TransportLayer::Sctp(sctp)) => match Self::infer_sctp_l4(sctp, pkt.data()) {
+                Some(dir) => (dir, OrientationConfidence::High),
+                None => Self::infer_direction_from_ports(sctp.src_port(), sctp.dst_port()),
+            },
+            Some(TransportLayer::Icmp(icmp)) => (Self::infer_icmp(icmp), OrientationConfidence::High),
+            Some(TransportLayer::Icmp6(icmp6)) => {
+                (Self::infer_icmp6(icmp6), OrientationConfidence::High)
             }
-            Some(TransportLayer::Icmp(icmp)) => (Self::infer_icmp(icmp), Confidence::High),
-            Some(TransportLayer::Icmp6(icmp6)) => (Self::infer_icmp6(icmp6), Confidence::High),
-            None => (PacketDirection::Upwards, Confidence::Low),
+            None => (PacketDirection::Upwards, OrientationConfidence::Low),
         }
     }
 
@@ -312,11 +359,11 @@ impl PacketDirection {
         Self::infer_l4_handshake(pkt).unwrap_or(PacketDirection::Upwards)
     }
 
-    /// Evaluates only definitive (`Confidence::High`) L4 protocol handshake/control signals
-    /// without falling back to port-number comparisons.
+    /// Evaluates only definitive (`OrientationConfidence::High`) L4 protocol handshake/control
+    /// signals without falling back to port-number comparisons.
     ///
-    /// Used by stateful flow tracking when `flow.base.confidence == Confidence::Low` and no external
-    /// DPI direction was provided.
+    /// Used by stateful flow tracking when `flow.base.confidence.is_heuristic()` and no external
+    /// DPI confirmation has locked the flow yet.
     #[inline]
     pub fn infer_l4_handshake(pkt: &Packet<'_>) -> Option<PacketDirection> {
         match pkt.transport() {
@@ -478,21 +525,22 @@ impl PacketDirection {
 
     /// Infers direction based on the 5-tier OS-aware port classification.
     ///
-    /// Returns `Confidence::High` when port ranks differ, and `Confidence::Low` (`Upwards`,
-    /// i.e. first-packet-seen) when both ports fall into the same rank.
+    /// Returns [`OrientationConfidence::Medium`] when port ranks differ, and
+    /// [`OrientationConfidence::Low`] (`Upwards`, i.e. first-packet-seen) when both ports fall into
+    /// the same rank or are equal.
     #[inline(always)]
-    fn infer_direction_from_ports(source: u16, dest: u16) -> Option<(PacketDirection, Confidence)> {
+    fn infer_direction_from_ports(source: u16, dest: u16) -> (PacketDirection, OrientationConfidence) {
         if source == dest {
-            return None;
+            return (PacketDirection::Upwards, OrientationConfidence::Low);
         }
 
         let src_rank = Self::port_rank(source);
         let dst_rank = Self::port_rank(dest);
 
         match src_rank.cmp(&dst_rank) {
-            std::cmp::Ordering::Greater => Some((PacketDirection::Upwards, Confidence::High)),
-            std::cmp::Ordering::Less => Some((PacketDirection::Downwards, Confidence::High)),
-            std::cmp::Ordering::Equal => Some((PacketDirection::Upwards, Confidence::Low)),
+            std::cmp::Ordering::Greater => (PacketDirection::Upwards, OrientationConfidence::Medium),
+            std::cmp::Ordering::Less => (PacketDirection::Downwards, OrientationConfidence::Medium),
+            std::cmp::Ordering::Equal => (PacketDirection::Upwards, OrientationConfidence::Low),
         }
     }
 }
@@ -588,7 +636,7 @@ mod tests {
         PacketDirection::infer(&pkt)
     }
 
-    fn infer_with_conf_bytes(raw: &[u8]) -> (PacketDirection, Confidence) {
+    fn infer_with_conf_bytes(raw: &[u8]) -> (PacketDirection, OrientationConfidence) {
         let pkt = Packet::from_bytes(raw, LinkType::Ethernet, ParseMode::Outermost).unwrap();
         PacketDirection::infer_with_confidence(&pkt)
     }
@@ -599,9 +647,20 @@ mod tests {
     }
 
     #[test]
-    fn test_display_and_default() {
+    fn test_display_default_and_confidence_ordering() {
         assert_eq!(PacketDirection::default(), PacketDirection::Upwards);
-        assert_eq!(Confidence::default(), Confidence::Low);
+        assert_eq!(OrientationConfidence::default(), OrientationConfidence::Low);
+        assert!(OrientationConfidence::Low < OrientationConfidence::Medium);
+        assert!(OrientationConfidence::Medium < OrientationConfidence::High);
+        assert!(OrientationConfidence::High < OrientationConfidence::Confirmed);
+        assert!(OrientationConfidence::Low.is_heuristic());
+        assert!(OrientationConfidence::Medium.is_heuristic());
+        assert!(!OrientationConfidence::High.is_heuristic());
+        assert!(!OrientationConfidence::Confirmed.is_heuristic());
+        assert!(!OrientationConfidence::Low.is_authoritative());
+        assert!(!OrientationConfidence::Medium.is_authoritative());
+        assert!(OrientationConfidence::High.is_authoritative());
+        assert!(OrientationConfidence::Confirmed.is_authoritative());
         assert_eq!(format!("{}", PacketDirection::Upwards), "Upwards");
         assert_eq!(format!("{}", PacketDirection::Downwards), "Downwards");
     }
@@ -611,12 +670,12 @@ mod tests {
         // SYN (0x02) -> Upwards with High confidence even when src_port < dst_port
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(80, 50000, 0x02, &[])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::High)
         );
         // SYN-ACK (0x12) -> Downwards with High confidence even when src_port > dst_port
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(50000, 80, 0x12, &[])),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::High)
         );
         // Symmetric ports with SYN / SYN-ACK
         assert_eq!(
@@ -630,70 +689,78 @@ mod tests {
     }
 
     #[test]
-    fn test_five_tier_port_ranks_and_linux_ephemeral_split() {
-        // Rank 0 (0..=1024) vs Rank 1 (known service > 1024, e.g. 8080) -> Confidence::High
+    fn test_five_tier_port_ranks_ot_grpc_and_linux_ephemeral_split() {
+        // Rank 0 (0..=1024) vs Rank 1 (known service > 1024, e.g. 8080) -> OrientationConfidence::Medium
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(8080, 443, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::Medium)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(443, 8080, 0x10, &[])),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::Medium)
         );
 
-        // Rank 1 (known service > 1024, e.g. 3306 MySQL, 51820 WireGuard, 38412 NGAP) vs Rank 2/3/4 -> Confidence::High
-        assert_eq!(
-            infer_with_conf_bytes(&build_tcp_packet(15000, 3306, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::High)
-        );
-        assert_eq!(
-            infer_with_conf_bytes(&build_tcp_packet(3306, 15000, 0x10, &[])),
-            (PacketDirection::Downwards, Confidence::High)
-        );
+        // Rank 1 (known IT/Telco/ICS/OT/Cloud service > 1024: MySQL 3306, WireGuard 51820,
+        // EtherNet/IP 44818, BACnet 47808, Beckhoff ADS 48898, PROFINET 34964, gRPC 50051)
+        // beats Rank 2/3/4 client ports (including Windows legacy 1054 and Linux ephemeral 38000)!
+        for srv_port in [3306u16, 4840, 20000, 34964, 44818, 47808, 48898, 50051] {
+            for clt_port in [1054u16, 15000, 38000, 55000] {
+                assert_eq!(
+                    infer_with_conf_bytes(&build_tcp_packet(clt_port, srv_port, 0x10, &[])),
+                    (PacketDirection::Upwards, OrientationConfidence::Medium),
+                    "client {clt_port} -> server {srv_port}"
+                );
+                assert_eq!(
+                    infer_with_conf_bytes(&build_tcp_packet(srv_port, clt_port, 0x10, &[])),
+                    (PacketDirection::Downwards, OrientationConfidence::Medium),
+                    "server {srv_port} -> client {clt_port}"
+                );
+            }
+        }
         assert_eq!(
             infer_with_conf_bytes(&build_udp_packet(40000, 51820, &[0u8; 32])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::Medium)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_udp_packet(51820, 40000, &[0u8; 32])),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::Medium)
         );
 
         // Rank 2 (Lower Registered 1025..=32767, e.g. custom server port 12000)
-        // vs Rank 3 (Linux Ephemeral 32768..=49151, e.g. client port 38000) -> Confidence::High!
+        // vs Rank 3 (Linux Ephemeral 32768..=49151, e.g. client port 38000) -> Medium
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(38000, 12000, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::Medium)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(12000, 38000, 0x10, &[])),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::Medium)
         );
 
-        // Rank 3 (32768..=49151) vs Rank 4 (49152..=65535) -> Confidence::High
+        // Rank 3 (32768..=49151) vs Rank 4 (49152..=65535) -> Medium (heuristic, overridable by DPI!)
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(52000, 35000, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::Medium)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(35000, 52000, 0x10, &[])),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::Medium)
         );
 
-        // Same rank: first-packet-seen (Upwards) with Confidence::Low
+        // Same rank: first-packet-seen (Upwards) with OrientationConfidence::Low
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(55001, 55000, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::Low)
+            (PacketDirection::Upwards, OrientationConfidence::Low)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(55000, 55001, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::Low)
+            (PacketDirection::Upwards, OrientationConfidence::Low)
         );
 
-        // Symmetric ports -> Upwards fallback with Confidence::Low
+        // Symmetric ports -> Upwards fallback with OrientationConfidence::Low
         assert_eq!(
             infer_with_conf_bytes(&build_tcp_packet(55000, 55000, 0x10, &[])),
-            (PacketDirection::Upwards, Confidence::Low)
+            (PacketDirection::Upwards, OrientationConfidence::Low)
         );
         assert_eq!(
             infer_symmetric_bytes(&build_tcp_packet(55000, 55000, 0x10, &[])),
@@ -705,11 +772,11 @@ mod tests {
     fn test_udp_dhcp_port_pairs() {
         assert_eq!(
             infer_with_conf_bytes(&build_udp_packet(PORT_DHCP_CLIENT, PORT_DHCP_SERVER, &[])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::High)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_udp_packet(PORT_DHCP_SERVER, PORT_DHCP_CLIENT, &[])),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::High)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_udp_packet(
@@ -717,7 +784,7 @@ mod tests {
                 PORT_DHCPV6_SERVER,
                 &[]
             )),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::High)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_udp_packet(
@@ -725,7 +792,7 @@ mod tests {
                 PORT_DHCPV6_CLIENT,
                 &[]
             )),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::High)
         );
     }
 
@@ -734,7 +801,7 @@ mod tests {
         // 1. vtag == 0 -> Upwards (INIT) even if src_port < dst_port
         assert_eq!(
             infer_with_conf_bytes(&build_sctp_packet(80, 50000, 0, &[])),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::High)
         );
 
         // 2. INIT (1), COOKIE_ECHO (10), SHUTDOWN (7) -> Upwards
@@ -742,7 +809,7 @@ mod tests {
             let chunk = [chunk_type, 0x00, 0x00, 0x04];
             assert_eq!(
                 infer_with_conf_bytes(&build_sctp_packet(80, 50000, 0x12345678, &chunk)),
-                (PacketDirection::Upwards, Confidence::High)
+                (PacketDirection::Upwards, OrientationConfidence::High)
             );
             assert_eq!(
                 infer_symmetric_bytes(&build_sctp_packet(2905, 2905, 0x12345678, &chunk)),
@@ -760,7 +827,7 @@ mod tests {
             let chunk = [chunk_type, 0x00, 0x00, 0x04];
             assert_eq!(
                 infer_with_conf_bytes(&build_sctp_packet(50000, 80, 0x12345678, &chunk)),
-                (PacketDirection::Downwards, Confidence::High)
+                (PacketDirection::Downwards, OrientationConfidence::High)
             );
             assert_eq!(
                 infer_symmetric_bytes(&build_sctp_packet(2905, 2905, 0x12345678, &chunk)),
@@ -768,21 +835,21 @@ mod tests {
             );
         }
 
-        // 4. SCTP Port Rank fallback when no control chunk is present (e.g. DATA chunk type 0)
+        // 4. SCTP Port Rank fallback when no control chunk is present (e.g. DATA chunk type 0) -> Medium
         let data_chunk = [0x00, 0x00, 0x00, 0x10];
         assert_eq!(
             infer_with_conf_bytes(&build_sctp_packet(50000, 38412, 0x12345678, &data_chunk)),
-            (PacketDirection::Upwards, Confidence::High)
+            (PacketDirection::Upwards, OrientationConfidence::Medium)
         );
         assert_eq!(
             infer_with_conf_bytes(&build_sctp_packet(38412, 50000, 0x12345678, &data_chunk)),
-            (PacketDirection::Downwards, Confidence::High)
+            (PacketDirection::Downwards, OrientationConfidence::Medium)
         );
 
-        // 5. Unknown IP proto (e.g. OSPF = 89) -> transport is None -> Upwards with Confidence::Low
+        // 5. Unknown IP proto (e.g. OSPF = 89) -> transport is None -> Upwards with OrientationConfidence::Low
         assert_eq!(
             infer_with_conf_bytes(&build_ipv4_packet(89, &[0u8; 16])),
-            (PacketDirection::Upwards, Confidence::Low)
+            (PacketDirection::Upwards, OrientationConfidence::Low)
         );
         assert_eq!(
             infer_symmetric_bytes(&build_ipv4_packet(89, &[0u8; 16])),

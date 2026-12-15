@@ -6,7 +6,7 @@
 //!   - [`FlowTiming`]: First-seen (`start`) and last-seen (`last`) [`Timestamp`]s.
 //!   - [`IpState`]: IPv4 IP-ID sequence tracking and estimated packet loss (`u_lost`, `d_lost`).
 //!   - [`TcpState`]: TCP connection state machine ([`TcpStatus`]), sequence numbers (`u_seq`, `d_seq`), and 3-way handshake RTT decomposition (`rtt`, `rtt_net`, `rtt_user`).
-//!   - [`Confidence`]: Two-level confidence (`Low` or `High`) in the flow's current client-server orientation.
+//!   - [`OrientationConfidence`]: Four-level confidence (`Low < Medium < High < Confirmed`) in the flow's client-server orientation.
 //!   - [`FlowMetrics`]: Bidirectional packet, byte, payload, and IPv4 fragmentation counters (`u_*` for uplink, `d_*` for downlink).
 //! - `data: D`: Custom user-defined per-flow state implementing [`Process`].
 //!
@@ -19,7 +19,7 @@
 //! use packet_strata::packet::iter::LinkType;
 //! use packet_strata::packet::{Packet, ParseMode};
 //! use packet_strata::timestamp::Timestamp;
-//! use packet_strata::tracker::direction::{Confidence, PacketDirection};
+//! use packet_strata::tracker::direction::{OrientationConfidence, PacketDirection};
 //! use packet_strata::tracker::flow::{Flow, FlowIpV4};
 //! use packet_strata::tracker::tuple::TupleV4;
 //! use packet_strata::tracker::vni::VniMapper;
@@ -59,7 +59,7 @@
 //! let dir = flow.update(&Meta { ts: Timestamp::from_nanos(1_000_000_000), raw: &raw_syn }, &pkt);
 //!
 //! assert_eq!(dir, PacketDirection::Upwards);
-//! assert_eq!(flow.base.confidence, Confidence::High);
+//! assert_eq!(flow.base.confidence, OrientationConfidence::High);
 //! assert_eq!(flow.base.metrics.u_pkts, 1);
 //! assert_eq!(flow.base.tcp.u_seq, 1000);
 //! ```
@@ -76,7 +76,7 @@ use crate::{
     },
     timestamp::{Interval, Timestamp},
     tracker::{
-        direction::{Confidence, PacketDirection},
+        direction::{OrientationConfidence, PacketDirection},
         process::Process,
         tuple::Tuple,
         Trackable,
@@ -460,28 +460,45 @@ pub struct FlowBase<T> {
     pub ip: IpState,
     /// TCP layer state and info.
     pub tcp: TcpState,
-    /// Two-level confidence (`Low` or `High`) in the inferred flow direction.
-    pub confidence: Confidence,
+    /// Four-level confidence (`Low < Medium < High < Confirmed`) in the inferred flow orientation.
+    pub confidence: OrientationConfidence,
     /// Flow statistics and counters.
     pub metrics: FlowMetrics,
 }
 
 impl<T: Tuple> FlowBase<T> {
-    /// Flips the canonical orientation of the flow in-place, swaps all uplink/downlink
-    /// statistics (including bytes and packets already counted), and upgrades `confidence`
-    /// to `Confidence::High`.
-    ///
-    /// Can be called during Phase 2 by an external DPI engine whenever it determines
-    /// that the initial flow direction was inverted.
     #[cold]
     #[inline(never)]
-    pub fn flip_direction(&mut self) {
+    fn flip_direction_with(&mut self, confidence: OrientationConfidence) {
         self.id.tuple = self.id.tuple.flip();
         std::mem::swap(&mut self.id.src_mac, &mut self.id.dst_mac);
         self.ip.swap_directions();
         self.tcp.swap_directions();
         self.metrics.swap_directions();
-        self.confidence = Confidence::High;
+        self.confidence = confidence;
+    }
+
+    /// Flips the canonical orientation of the flow in-place, swaps all uplink/downlink
+    /// statistics (including bytes and packets already counted), and locks `confidence`
+    /// to [`OrientationConfidence::Confirmed`].
+    ///
+    /// Can be called during Phase 2 by an external DPI engine whenever it determines
+    /// that a heuristic flow direction (`confidence.is_heuristic()`) was inverted.
+    #[cold]
+    #[inline(never)]
+    pub fn flip_direction(&mut self) {
+        self.flip_direction_with(OrientationConfidence::Confirmed);
+    }
+
+    /// Confirms and locks the current orientation without flipping it, setting `confidence`
+    /// to [`OrientationConfidence::Confirmed`].
+    ///
+    /// Can be called during Phase 2 by an external DPI engine whenever L7 protocol evidence
+    /// confirms that the current client-to-server orientation is already correct, preventing
+    /// later heuristics from re-opening the decision.
+    #[inline]
+    pub fn confirm_direction(&mut self) {
+        self.confidence = OrientationConfidence::Confirmed;
     }
 
     #[cold]
@@ -498,16 +515,13 @@ impl<T: Tuple> FlowBase<T> {
 
         if let Some(l4_dir) = PacketDirection::infer_l4_handshake(pkt) {
             if !self.id.tuple.is_symmetric() && l4_dir != tuple_dir {
-                self.flip_direction();
+                self.flip_direction_with(OrientationConfidence::High);
             } else {
-                self.confidence = Confidence::High;
+                self.confidence = OrientationConfidence::High;
             }
             return l4_dir;
         }
 
-        if total_pkts >= 7 || (self.metrics.u_payload_pkts > 0 && self.metrics.d_payload_pkts > 0) {
-            self.confidence = Confidence::High;
-        }
         tuple_dir
     }
 }
@@ -528,7 +542,8 @@ where
     /// Creates a new `Flow` instance (Phase 1 initialization).
     ///
     /// Automatically infers the initial flow orientation (`Upwards` or `Downwards`)
-    /// and its `Confidence` (`High` or `Low`) from L4 headers and OS-aware port ranking.
+    /// and its [`OrientationConfidence`] (`Low`, `Medium`, or `High`) from L4 headers
+    /// and OS-aware port ranking.
     #[inline(always)]
     pub fn new(timestamp: Timestamp, tuple: T, pkt: &Packet<'_>) -> Self {
         Self::new_with_dir(timestamp, tuple, pkt).0
@@ -542,7 +557,10 @@ where
         pkt: &Packet<'_>,
     ) -> (Self, PacketDirection) {
         let (dir, confidence) = if tuple.is_symmetric() {
-            (PacketDirection::infer_symmetric(pkt), Confidence::High)
+            match PacketDirection::infer_l4_handshake(pkt) {
+                Some(d) => (d, OrientationConfidence::High),
+                None => (PacketDirection::Upwards, OrientationConfidence::Low),
+            }
         } else {
             PacketDirection::infer_with_confidence(pkt)
         };
@@ -595,13 +613,20 @@ impl<T: Tuple, D> Flow<T, D> {
     }
 
     /// Flips the canonical orientation of the flow in-place, swaps all uplink/downlink
-    /// statistics (including bytes and packets already counted), and upgrades `confidence`
-    /// to `Confidence::High`.
+    /// statistics (including bytes and packets already counted), and locks `confidence`
+    /// to [`OrientationConfidence::Confirmed`].
     ///
     /// Call this in Phase 2 if your DPI engine determines that the flow orientation should be swapped.
     #[inline]
     pub fn flip_direction(&mut self) {
         self.base.flip_direction();
+    }
+
+    /// Confirms and locks the current orientation without flipping it, setting `confidence`
+    /// to [`OrientationConfidence::Confirmed`] (see [`FlowBase::confirm_direction`]).
+    #[inline]
+    pub fn confirm_direction(&mut self) {
+        self.base.confirm_direction();
     }
 }
 
@@ -622,7 +647,11 @@ where
         pkt: &Packet<'_>,
     ) -> PacketDirection {
         let tuple_dir = self.packet_dir(pkt);
-        let dir = if self.base.confidence == Confidence::Low {
+        let dir = if self.base.confidence.is_heuristic()
+            && (self.base.metrics.u_pkts + self.base.metrics.d_pkts) < 7
+            && (self.base.metrics.u_payload_pkts == 0 || self.base.metrics.d_payload_pkts == 0)
+            && !self.base.id.tuple.is_symmetric()
+        {
             self.base.resolve_l4_direction(pkt, tuple_dir)
         } else {
             tuple_dir
@@ -757,19 +786,19 @@ mod tests {
         let mut vni = VniMapper::default();
         let clt_ip = [10, 0, 0, 1];
         let srv_ip = [10, 0, 0, 2];
-        // Both ports in Dynamic range (49152..=65535 -> Rank 4), so initial ACK has Confidence::Low
+        // Both ports in Dynamic range (49152..=65535 -> Rank 4), so initial ACK has OrientationConfidence::Low
         let clt_port = 50000u16;
         let srv_port = 55000u16;
 
         // Packet 1: Mid-stream empty ACK from Server (55000) -> Client (50000).
-        // Phase 1 (`Flow::new` + `flow.update`) guesses Upwards (55000 > 50000) with Confidence::Low.
+        // Phase 1 (`Flow::new` + `flow.update`) guesses Upwards (55000 > 50000) with OrientationConfidence::Low.
         let raw1 =
             build_tcp_ipv4_with_seq(srv_ip, clt_ip, srv_port, clt_port, 2000, 1000, 0x10, &[]);
         let pkt1 = Packet::from_bytes(&raw1, LinkType::Ethernet, ParseMode::Outermost).unwrap();
         let tuple1 = TupleV4::new(&pkt1, &mut vni).unwrap();
 
         let mut flow: FlowIpV4<()> = Flow::new(Timestamp(100), tuple1, &pkt1);
-        assert_eq!(flow.base.confidence, Confidence::Low);
+        assert_eq!(flow.base.confidence, OrientationConfidence::Low);
 
         let d1 = flow.update(
             &DummyMeta {
@@ -796,7 +825,7 @@ mod tests {
             &pkt2,
         );
         assert_eq!(d2, PacketDirection::Downwards);
-        assert_eq!(flow.base.confidence, Confidence::Low);
+        assert_eq!(flow.base.confidence, OrientationConfidence::Low);
         assert_eq!(flow.base.metrics.u_pkts, 1);
         assert_eq!(flow.base.metrics.d_pkts, 1);
         assert_eq!(flow.base.tcp.u_seq, 2000);
@@ -830,8 +859,8 @@ mod tests {
             flow.flip_direction();
         }
 
-        // Now the flow tuple, MACs, TCP seqs, and ALL accumulated counters (including Packet 3!) are flipped and High confidence!
-        assert_eq!(flow.base.confidence, Confidence::High);
+        // Now the flow tuple, MACs, TCP seqs, and ALL accumulated counters (including Packet 3!) are flipped and Confirmed!
+        assert_eq!(flow.base.confidence, OrientationConfidence::Confirmed);
         assert_eq!(flow.base.id.tuple.source_port(), clt_port);
         assert_eq!(flow.base.id.tuple.dest_port(), srv_port);
         assert_eq!(flow.base.metrics.u_pkts, 2);
@@ -852,7 +881,7 @@ mod tests {
         let clt_port = 50000u16;
         let srv_port = 55000u16;
 
-        // Packet 1: Stray/out-of-order ACK from Server (55000) -> Client (50000) creates flow with Confidence::Low
+        // Packet 1: Stray/out-of-order ACK from Server (55000) -> Client (50000) creates flow with OrientationConfidence::Low
         let raw1 = build_tcp_ipv4(srv_ip, clt_ip, srv_port, clt_port, 0x10, &[]);
         let pkt1 = Packet::from_bytes(&raw1, LinkType::Ethernet, ParseMode::Outermost).unwrap();
         let tuple1 = TupleV4::new(&pkt1, &mut vni).unwrap();
@@ -864,10 +893,10 @@ mod tests {
             },
             &pkt1,
         );
-        assert_eq!(flow.base.confidence, Confidence::Low);
+        assert_eq!(flow.base.confidence, OrientationConfidence::Low);
 
         // Packet 2: Retransmitted SYN-ACK (0x12) from Server (55000) -> Client (50000).
-        // Phase 1 pure L4 handshake detection recognizes SYN-ACK as `Downwards`, flips the flow, and sets `Confidence::High`!
+        // Phase 1 pure L4 handshake detection recognizes SYN-ACK as `Downwards`, flips the flow, and sets `OrientationConfidence::High`!
         let raw2 = build_tcp_ipv4(srv_ip, clt_ip, srv_port, clt_port, 0x12, &[]);
         let pkt2 = Packet::from_bytes(&raw2, LinkType::Ethernet, ParseMode::Outermost).unwrap();
         let d2 = flow.update(
@@ -878,11 +907,90 @@ mod tests {
             &pkt2,
         );
         assert_eq!(d2, PacketDirection::Downwards);
-        assert_eq!(flow.base.confidence, Confidence::High);
+        assert_eq!(flow.base.confidence, OrientationConfidence::High);
         assert_eq!(flow.base.id.tuple.source_port(), clt_port);
         assert_eq!(flow.base.id.tuple.dest_port(), srv_port);
         assert_eq!(flow.base.metrics.u_pkts, 0);
         assert_eq!(flow.base.metrics.d_pkts, 2);
+
+        // Also test late SYN refining a Medium (PortRank) guess (e.g., custom high server port 52000 vs Linux client 38000):
+        // Packet 1: Stray ACK from custom server (52000, Rank 4) -> Linux client (38000, Rank 3) -> PortRank guesses 52000 is client (Medium)!
+        let raw_m1 = build_tcp_ipv4(srv_ip, clt_ip, 52000, 38000, 0x10, &[]);
+        let pkt_m1 = Packet::from_bytes(&raw_m1, LinkType::Ethernet, ParseMode::Outermost).unwrap();
+        let mut flow_m: FlowIpV4<()> = Flow::new(
+            Timestamp(200),
+            TupleV4::new(&pkt_m1, &mut vni).unwrap(),
+            &pkt_m1,
+        );
+        flow_m.update(
+            &DummyMeta {
+                ts: Timestamp(200),
+                raw: &raw_m1,
+            },
+            &pkt_m1,
+        );
+        assert_eq!(flow_m.base.confidence, OrientationConfidence::Medium);
+        assert_eq!(flow_m.base.id.tuple.source_port(), 52000);
+
+        // Packet 2: Late SYN (0x02) from Linux client (38000) -> custom server (52000) overrides Medium -> High and flips!
+        let raw_m2 = build_tcp_ipv4(clt_ip, srv_ip, 38000, 52000, 0x02, &[]);
+        let pkt_m2 = Packet::from_bytes(&raw_m2, LinkType::Ethernet, ParseMode::Outermost).unwrap();
+        let dm2 = flow_m.update(
+            &DummyMeta {
+                ts: Timestamp(201),
+                raw: &raw_m2,
+            },
+            &pkt_m2,
+        );
+        assert_eq!(dm2, PacketDirection::Upwards);
+        assert_eq!(flow_m.base.confidence, OrientationConfidence::High);
+        assert_eq!(flow_m.base.id.tuple.source_port(), 38000);
+        assert_eq!(flow_m.base.id.tuple.dest_port(), 52000);
+
+        // Maturity (> 7 packets without L4 handshake) keeps Low / Medium honest instead of fabricating High,
+        // so Phase 2 DPI can still call confirm_direction() or flip_direction() -> Confirmed!
+        let mut flow_low: FlowIpV4<()> = Flow::new(
+            Timestamp(300),
+            TupleV4::new(&pkt1, &mut vni).unwrap(),
+            &pkt1,
+        );
+        for i in 0..10u64 {
+            flow_low.update(
+                &DummyMeta {
+                    ts: Timestamp(300 + i),
+                    raw: &raw1,
+                },
+                &pkt1,
+            );
+        }
+        assert_eq!(flow_low.base.confidence, OrientationConfidence::Low);
+        assert!(flow_low.base.confidence.is_heuristic());
+        let tuple_before = flow_low.base.id.tuple;
+        flow_low.confirm_direction();
+        assert_eq!(flow_low.base.id.tuple, tuple_before);
+        assert_eq!(flow_low.base.confidence, OrientationConfidence::Confirmed);
+        assert!(flow_low.base.confidence.is_authoritative());
+
+        // Symmetric tuple: High only when an actual L4 signal (e.g. SYN) is present; Low otherwise.
+        let sym_ack = build_tcp_ipv4(clt_ip, clt_ip, 5000, 5000, 0x10, &[]);
+        let pkt_sym_ack =
+            Packet::from_bytes(&sym_ack, LinkType::Ethernet, ParseMode::Outermost).unwrap();
+        let flow_sym_ack: FlowIpV4<()> = Flow::new(
+            Timestamp(400),
+            TupleV4::new(&pkt_sym_ack, &mut vni).unwrap(),
+            &pkt_sym_ack,
+        );
+        assert_eq!(flow_sym_ack.base.confidence, OrientationConfidence::Low);
+
+        let sym_syn = build_tcp_ipv4(clt_ip, clt_ip, 5000, 5000, 0x02, &[]);
+        let pkt_sym_syn =
+            Packet::from_bytes(&sym_syn, LinkType::Ethernet, ParseMode::Outermost).unwrap();
+        let flow_sym_syn: FlowIpV4<()> = Flow::new(
+            Timestamp(401),
+            TupleV4::new(&pkt_sym_syn, &mut vni).unwrap(),
+            &pkt_sym_syn,
+        );
+        assert_eq!(flow_sym_syn.base.confidence, OrientationConfidence::High);
     }
 
     #[allow(clippy::too_many_arguments)]

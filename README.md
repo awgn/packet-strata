@@ -56,7 +56,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-packet-strata = "0.7.1"
+packet-strata = "0.8.0"
 ```
 
 Zero-copy innermost packet parsing (with automatic detunneling) and layer-by-layer header iteration:
@@ -147,6 +147,17 @@ Or after building:
 - STT (Stateless Transport Tunneling `TCP 7471`)
 - Teredo (RFC 4380 `UDP 3544`)
 - IP-in-IP (IPIP, SIT/6in4, IP4in6, IP6Tnl) & EtherIP (RFC 3378 `IP proto 97`)
+
+### Flow Orientation (`OrientationConfidence`)
+
+`FlowTrackerV4` / `FlowTrackerV6` orient every flow client → server and record a 4-level ordered [`OrientationConfidence`](packet-strata-lib/src/tracker/direction.rs) (`Low < Medium < High < Confirmed`):
+
+- `low`: provisional first-packet fallback (same port tier, equal ports, or L3 without ports).
+- `medium`: 5-tier OS-aware port-rank heuristic (distinct port tiers, incl. IT, Telco, gRPC, and ICS/OT ports, when no L4 handshake was observed).
+- `high`: authoritative L4 signal observed on the wire (TCP `SYN`/`SYN-ACK`, SCTP control chunks, ICMP/ICMPv6 request/reply, or DHCP/DHCPv6).
+- `confirmed`: explicitly flipped (`flip_direction()`) or locked (`confirm_direction()`) by an external Phase 2 DPI engine.
+
+A Phase 2 DPI engine reading L7 request/response markers can safely override or confirm heuristic orientations (`flow.base.confidence.is_heuristic()`, i.e. `< OrientationConfidence::High`) without ever overturning an observed L4 handshake (`High`) or a prior DPI decision (`Confirmed`).
 
 ## License
 
