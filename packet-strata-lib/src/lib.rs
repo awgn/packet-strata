@@ -9,6 +9,10 @@
 //!   link layer through arbitrary tunnel encapsulations down to the innermost transport header.
 //! - [`tracker`]: tracks IPv4/IPv6 flows (`FlowTrackerV4` / `FlowTrackerV6`) isolated by full
 //!   virtual network stacks ([`VniLayer`](tracker::vni::VniLayer) / [`VniMapper`](tracker::vni::VniMapper)).
+//!   Each flow is oriented client → server and records both its
+//!   [`Confidence`](tracker::direction::Confidence) and, since 0.8.0, how the orientation was decided
+//!   ([`OrientationSource`](tracker::direction::OrientationSource) in
+//!   [`FlowBase::orientation`](tracker::flow::FlowBase::orientation)).
 //!
 //! See [`packet::tunnel`] for the complete table of supported overlay, carrier, wireless, L2 shim,
 //! and packet-mirroring protocols (VXLAN, VXLAN-GBP, VXLAN-GPE, Geneve, GUE, GRE / NVGRE / GRE-in-UDP,

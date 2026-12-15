@@ -19,7 +19,7 @@
 //! │ Phase 1: packet-strata (L2/L3/L4 Flow Tracking & Direction)     │
 //! │  1. Extract 5-tuple + VNI stack (`Tuple::from_packet`)          │
 //! │  2. Lookup or insert in LRU table via `Symmetric<T>`            │
-//! │  3. Infer initial flow orientation & `Confidence` (`Low`/`High`)│
+//! │  3. Infer orientation, `Confidence` & `OrientationSource`       │
 //! │  4. Refine `Low` confidence flows on late L4 handshakes         │
 //! │  5. Update `FlowTiming`, `FlowMetrics`, `IpState`, `TcpState`   │
 //! └─────────────────────────────────────────────────────────────────┘

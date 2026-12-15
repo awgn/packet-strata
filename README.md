@@ -56,7 +56,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-packet-strata = "0.7.1"
+packet-strata = "0.8.0"
 ```
 
 Zero-copy innermost packet parsing (with automatic detunneling) and layer-by-layer header iteration:
@@ -147,6 +147,19 @@ Or after building:
 - STT (Stateless Transport Tunneling `TCP 7471`)
 - Teredo (RFC 4380 `UDP 3544`)
 - IP-in-IP (IPIP, SIT/6in4, IP4in6, IP6Tnl) & EtherIP (RFC 3378 `IP proto 97`)
+
+### Flow Orientation
+
+The flow tracker orients every flow client → server and records two things about that choice:
+
+- `FlowBase::confidence` (`Low` or `High`): whether the orientation is certain.
+- `FlowBase::orientation` (`OrientationSource`, since 0.8.0): how it was decided.
+  - `l4_signal`: TCP `SYN`/`SYN-ACK`, an SCTP control chunk, an ICMP/ICMPv6 type, a DHCP port pair, or a symmetric tuple.
+  - `port_rank`: the two ports fall into distinct tiers of the 5-tier port ranking.
+  - `first_packet`: no signal and tied ranks, so the sender of the first packet is the client.
+  - `external`: set by the caller with `flip_direction()` or `confirm_orientation()`.
+
+A port-rank guess and a `SYN` both give `High` confidence, but only the `SYN` observed the client. A DPI engine that reads a request/response marker can therefore correct a `port_rank` or `first_packet` orientation, and leave an `l4_signal` one alone.
 
 ## License
 

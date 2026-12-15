@@ -34,6 +34,14 @@
 //!    with [`Confidence::Low`], signaling that stateful L4 tracking or an external Phase 2 DPI engine
 //!    may flip the flow on subsequent packets.
 //!
+//! # Orientation Source
+//!
+//! [`PacketDirection::infer_with_source`] also reports *how* the direction was decided, as an
+//! [`OrientationSource`]: [`L4Signal`](OrientationSource::L4Signal) (step 1),
+//! [`PortRank`](OrientationSource::PortRank) (step 2) or [`FirstPacket`](OrientationSource::FirstPacket)
+//! (step 3). Steps 1 and 2 both yield [`Confidence::High`], but only step 1 observed the client, so a
+//! caller with protocol-level evidence can override a `PortRank` orientation and keep an `L4Signal` one.
+//!
 //! # Example
 //!
 //! ```
@@ -104,6 +112,43 @@ pub enum Confidence {
     Low,
     /// Direction is certain (L4 handshake flags, SCTP control chunks, ICMP, DHCP, or distinct port ranks).
     High,
+}
+
+/// How a flow's client-server orientation was decided.
+///
+/// [`Confidence`] says whether the orientation is certain; `OrientationSource` says *why*. A port-rank
+/// guess and a TCP `SYN` both give [`Confidence::High`], but only the `SYN` observed the client. A caller
+/// with better evidence, such as a DPI engine reading a request/response bit, can use the source to
+/// override a [`PortRank`](Self::PortRank) guess while never touching an [`L4Signal`](Self::L4Signal)
+/// orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrientationSource {
+    /// An authoritative L4 signal: TCP `SYN`/`SYN-ACK`, an SCTP control chunk or verification tag `0`,
+    /// an ICMP/ICMPv6 type, a DHCP/DHCPv6 port pair, or a symmetric tuple.
+    L4Signal,
+    /// The two ports fall into distinct tiers of the 5-tier port ranking.
+    PortRank,
+    /// No signal and tied port ranks (or no ports): the sender of the first packet seen is the client.
+    #[default]
+    FirstPacket,
+    /// Set by the caller through [`FlowBase::flip_direction`](crate::tracker::flow::FlowBase::flip_direction)
+    /// or [`FlowBase::confirm_orientation`](crate::tracker::flow::FlowBase::confirm_orientation).
+    External,
+}
+
+impl OrientationSource {
+    /// The [`Confidence`] an inference with this source yields: `Low` for
+    /// [`FirstPacket`](Self::FirstPacket), `High` otherwise.
+    #[inline(always)]
+    pub const fn confidence(self) -> Confidence {
+        match self {
+            OrientationSource::FirstPacket => Confidence::Low,
+            OrientationSource::L4Signal
+            | OrientationSource::PortRank
+            | OrientationSource::External => Confidence::High,
+        }
+    }
 }
 
 /// Represents the direction of a packet in a flow.
@@ -268,38 +313,44 @@ impl PacketDirection {
     /// Infers both the direction of a packet and the two-level `Confidence` (`High` or `Low`)
     /// using purely L4 transport headers (TCP SYN/SYN-ACK, SCTP control chunks, ICMP/ICMPv6 types,
     /// DHCP port pairs) and the 5-tier OS-aware port rank hierarchy.
+    ///
+    /// Equivalent to [`infer_with_source`](Self::infer_with_source) with the source mapped through
+    /// [`OrientationSource::confidence`].
     #[inline]
     pub fn infer_with_confidence(pkt: &Packet<'_>) -> (PacketDirection, Confidence) {
+        let (dir, source) = Self::infer_with_source(pkt);
+        (dir, source.confidence())
+    }
+
+    /// Infers the direction of a packet and how it was decided ([`OrientationSource`]): an L4 signal
+    /// (TCP SYN/SYN-ACK, SCTP control chunks, ICMP/ICMPv6 types, DHCP port pairs), distinct port
+    /// ranks, or, failing both, the first packet seen (`Upwards`).
+    #[inline]
+    pub fn infer_with_source(pkt: &Packet<'_>) -> (PacketDirection, OrientationSource) {
         match pkt.transport() {
-            Some(TransportLayer::Tcp(tcp)) => {
-                if let Some(dir) = Self::infer_tcp_l4(tcp) {
-                    (dir, Confidence::High)
-                } else {
-                    Self::infer_direction_from_ports(tcp.src_port(), tcp.dst_port())
-                        .unwrap_or((PacketDirection::Upwards, Confidence::Low))
-                }
-            }
+            Some(TransportLayer::Tcp(tcp)) => match Self::infer_tcp_l4(tcp) {
+                Some(dir) => (dir, OrientationSource::L4Signal),
+                None => Self::infer_direction_from_ports(tcp.src_port(), tcp.dst_port()),
+            },
             Some(TransportLayer::Udp(udp)) => {
                 let src = udp.src_port();
                 let dst = udp.dst_port();
-                if let Some(dir) = Self::infer_udp_l4(src, dst) {
-                    (dir, Confidence::High)
-                } else {
-                    Self::infer_direction_from_ports(src, dst)
-                        .unwrap_or((PacketDirection::Upwards, Confidence::Low))
+                match Self::infer_udp_l4(src, dst) {
+                    Some(dir) => (dir, OrientationSource::L4Signal),
+                    None => Self::infer_direction_from_ports(src, dst),
                 }
             }
-            Some(TransportLayer::Sctp(sctp)) => {
-                if let Some(dir) = Self::infer_sctp_l4(sctp, pkt.data()) {
-                    (dir, Confidence::High)
-                } else {
-                    Self::infer_direction_from_ports(sctp.src_port(), sctp.dst_port())
-                        .unwrap_or((PacketDirection::Upwards, Confidence::Low))
-                }
+            Some(TransportLayer::Sctp(sctp)) => match Self::infer_sctp_l4(sctp, pkt.data()) {
+                Some(dir) => (dir, OrientationSource::L4Signal),
+                None => Self::infer_direction_from_ports(sctp.src_port(), sctp.dst_port()),
+            },
+            Some(TransportLayer::Icmp(icmp)) => {
+                (Self::infer_icmp(icmp), OrientationSource::L4Signal)
             }
-            Some(TransportLayer::Icmp(icmp)) => (Self::infer_icmp(icmp), Confidence::High),
-            Some(TransportLayer::Icmp6(icmp6)) => (Self::infer_icmp6(icmp6), Confidence::High),
-            None => (PacketDirection::Upwards, Confidence::Low),
+            Some(TransportLayer::Icmp6(icmp6)) => {
+                (Self::infer_icmp6(icmp6), OrientationSource::L4Signal)
+            }
+            None => (PacketDirection::Upwards, OrientationSource::FirstPacket),
         }
     }
 
@@ -478,21 +529,22 @@ impl PacketDirection {
 
     /// Infers direction based on the 5-tier OS-aware port classification.
     ///
-    /// Returns `Confidence::High` when port ranks differ, and `Confidence::Low` (`Upwards`,
-    /// i.e. first-packet-seen) when both ports fall into the same rank.
+    /// Returns [`OrientationSource::PortRank`] when port ranks differ, and
+    /// [`OrientationSource::FirstPacket`] (`Upwards`, i.e. first-packet-seen) when both ports fall into
+    /// the same rank or are equal.
     #[inline(always)]
-    fn infer_direction_from_ports(source: u16, dest: u16) -> Option<(PacketDirection, Confidence)> {
+    fn infer_direction_from_ports(source: u16, dest: u16) -> (PacketDirection, OrientationSource) {
         if source == dest {
-            return None;
+            return (PacketDirection::Upwards, OrientationSource::FirstPacket);
         }
 
         let src_rank = Self::port_rank(source);
         let dst_rank = Self::port_rank(dest);
 
         match src_rank.cmp(&dst_rank) {
-            std::cmp::Ordering::Greater => Some((PacketDirection::Upwards, Confidence::High)),
-            std::cmp::Ordering::Less => Some((PacketDirection::Downwards, Confidence::High)),
-            std::cmp::Ordering::Equal => Some((PacketDirection::Upwards, Confidence::Low)),
+            std::cmp::Ordering::Greater => (PacketDirection::Upwards, OrientationSource::PortRank),
+            std::cmp::Ordering::Less => (PacketDirection::Downwards, OrientationSource::PortRank),
+            std::cmp::Ordering::Equal => (PacketDirection::Upwards, OrientationSource::FirstPacket),
         }
     }
 }
@@ -581,6 +633,107 @@ mod tests {
     fn build_icmp6_packet(icmp6_type: u8) -> Vec<u8> {
         let icmp6 = [icmp6_type, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
         build_ipv6_packet(58, &icmp6)
+    }
+
+    fn infer_with_source_bytes(raw: &[u8]) -> (PacketDirection, OrientationSource) {
+        let pkt = Packet::from_bytes(raw, LinkType::Ethernet, ParseMode::Outermost).unwrap();
+        PacketDirection::infer_with_source(&pkt)
+    }
+
+    #[test]
+    fn test_orientation_source_default_and_confidence() {
+        assert_eq!(OrientationSource::default(), OrientationSource::FirstPacket);
+        assert_eq!(OrientationSource::FirstPacket.confidence(), Confidence::Low);
+        assert_eq!(OrientationSource::L4Signal.confidence(), Confidence::High);
+        assert_eq!(OrientationSource::PortRank.confidence(), Confidence::High);
+        assert_eq!(OrientationSource::External.confidence(), Confidence::High);
+    }
+
+    #[test]
+    fn test_infer_with_source_port_rank_l4_signal_and_first_packet() {
+        // Mid-session TCP from an EtherNet/IP PLC (44818, rank 3) to an engineering workstation
+        // (1054, rank 2): the port ranks differ, so the guess is high-confidence but only `PortRank`.
+        assert_eq!(
+            infer_with_source_bytes(&build_tcp_packet(44818, 1054, 0x10, &[])),
+            (PacketDirection::Upwards, OrientationSource::PortRank)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_tcp_packet(1054, 44818, 0x10, &[])),
+            (PacketDirection::Downwards, OrientationSource::PortRank)
+        );
+        // SYN and SYN-ACK observe the client.
+        assert_eq!(
+            infer_with_source_bytes(&build_tcp_packet(80, 50000, 0x02, &[])),
+            (PacketDirection::Upwards, OrientationSource::L4Signal)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_tcp_packet(50000, 80, 0x12, &[])),
+            (PacketDirection::Downwards, OrientationSource::L4Signal)
+        );
+        // Tied ranks and equal ports fall back to the first packet seen.
+        assert_eq!(
+            infer_with_source_bytes(&build_tcp_packet(50000, 55000, 0x10, &[])),
+            (PacketDirection::Upwards, OrientationSource::FirstPacket)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_udp_packet(5000, 5000, &[])),
+            (PacketDirection::Upwards, OrientationSource::FirstPacket)
+        );
+        // ICMP/ICMPv6 types, DHCP port pairs and SCTP control chunks are L4 signals.
+        assert_eq!(
+            infer_with_source_bytes(&build_icmp_packet(8)),
+            (PacketDirection::Upwards, OrientationSource::L4Signal)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_icmp_packet(0)),
+            (PacketDirection::Downwards, OrientationSource::L4Signal)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_icmp6_packet(128)),
+            (PacketDirection::Upwards, OrientationSource::L4Signal)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_udp_packet(68, 67, &[])),
+            (PacketDirection::Upwards, OrientationSource::L4Signal)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_udp_packet(547, 546, &[])),
+            (PacketDirection::Downwards, OrientationSource::L4Signal)
+        );
+        assert_eq!(
+            infer_with_source_bytes(&build_sctp_packet(36412, 50000, 0, &[])),
+            (PacketDirection::Upwards, OrientationSource::L4Signal)
+        );
+        // Mid-stream SCTP DATA chunk between distinct ranks.
+        assert_eq!(
+            infer_with_source_bytes(&build_sctp_packet(50000, 36412, 7, &[0, 0, 0, 16])),
+            (PacketDirection::Upwards, OrientationSource::PortRank)
+        );
+        // No transport layer (e.g. OSPF).
+        assert_eq!(
+            infer_with_source_bytes(&build_ipv4_packet(89, &[0; 8])),
+            (PacketDirection::Upwards, OrientationSource::FirstPacket)
+        );
+    }
+
+    #[test]
+    fn test_infer_with_confidence_derives_from_infer_with_source() {
+        let packets = [
+            build_tcp_packet(44818, 1054, 0x10, &[]),
+            build_tcp_packet(50000, 80, 0x02, &[]),
+            build_tcp_packet(50000, 55000, 0x10, &[]),
+            build_udp_packet(68, 67, &[]),
+            build_udp_packet(53, 50000, &[]),
+            build_udp_packet(5000, 5000, &[]),
+            build_sctp_packet(50000, 36412, 7, &[0, 0, 0, 16]),
+            build_icmp_packet(8),
+            build_icmp6_packet(129),
+            build_ipv4_packet(89, &[0; 8]),
+        ];
+        for raw in &packets {
+            let (dir, source) = infer_with_source_bytes(raw);
+            assert_eq!(infer_with_conf_bytes(raw), (dir, source.confidence()));
+        }
     }
 
     fn infer_bytes(raw: &[u8]) -> PacketDirection {
