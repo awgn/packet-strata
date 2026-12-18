@@ -7,7 +7,7 @@
 //!   - [`IpState`]: IPv4 IP-ID sequence tracking and estimated packet loss (`u_lost`, `d_lost`).
 //!   - [`TcpState`]: TCP connection state machine ([`TcpStatus`]), sequence numbers (`u_seq`, `d_seq`), and 3-way handshake RTT decomposition (`rtt`, `rtt_net`, `rtt_user`).
 //!   - [`OrientationConfidence`]: Four-level confidence (`Low < Medium < High < Confirmed`) in the flow's client-server orientation.
-//!   - [`FlowMetrics`]: Bidirectional packet, byte, payload, and IPv4 fragmentation counters (`u_*` for uplink, `d_*` for downlink).
+//!   - [`FlowMetrics`]: Bidirectional packet, byte, payload, and IPv4/IPv6 fragmentation counters (`u_*` for uplink, `d_*` for downlink).
 //! - `data: D`: Custom user-defined per-flow state implementing [`Process`].
 //!
 //! # Examples
@@ -420,20 +420,42 @@ impl FlowMetrics {
                 self.u_pkts += 1;
                 self.u_payload_bytes += payload_len;
                 self.u_payload_pkts += is_payload as u32;
-                if let Some(NetworkLayer::Ipv4(hdr)) = pkt.network() {
-                    self.u_fragments += hdr.is_fragmenting() as u32;
-                    self.u_fragmented_pkts += hdr.is_first_fragment() as u32;
-                };
+                match pkt.network() {
+                    Some(NetworkLayer::Ipv4(hdr)) => {
+                        self.u_fragments += hdr.is_fragmenting() as u32;
+                        self.u_fragmented_pkts += hdr.is_first_fragment() as u32;
+                    }
+                    Some(NetworkLayer::Ipv6(hdr)) => {
+                        if let Some(frag) = hdr.fragment_info() {
+                            if frag.is_fragmenting() {
+                                self.u_fragments += 1;
+                                self.u_fragmented_pkts += frag.is_first_fragment() as u32;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             PacketDirection::Downwards => {
                 self.d_bytes += wire_bytes;
                 self.d_pkts += 1;
                 self.d_payload_bytes += payload_len;
                 self.d_payload_pkts += is_payload as u32;
-                if let Some(NetworkLayer::Ipv4(hdr)) = pkt.network() {
-                    self.d_fragments += hdr.is_fragmenting() as u32;
-                    self.d_fragmented_pkts += hdr.is_first_fragment() as u32;
-                };
+                match pkt.network() {
+                    Some(NetworkLayer::Ipv4(hdr)) => {
+                        self.d_fragments += hdr.is_fragmenting() as u32;
+                        self.d_fragmented_pkts += hdr.is_first_fragment() as u32;
+                    }
+                    Some(NetworkLayer::Ipv6(hdr)) => {
+                        if let Some(frag) = hdr.fragment_info() {
+                            if frag.is_fragmenting() {
+                                self.d_fragments += 1;
+                                self.d_fragmented_pkts += frag.is_first_fragment() as u32;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -1426,5 +1448,96 @@ mod tests {
             Packet::from_bytes(broken_meta.data(), LinkType::Ethernet, ParseMode::Innermost)
                 .unwrap();
         assert_eq!(pkt_small.wire_payload_len(&broken_meta), 20);
+    }
+
+    #[test]
+    fn test_flow_metrics_ipv6_fragmentation_counters() {
+        use crate::tracker::tuple::TupleV6;
+
+        struct RawMeta<'a> {
+            ts: Timestamp,
+            raw: &'a [u8],
+        }
+        impl PacketMetadata for RawMeta<'_> {
+            fn timestamp(&self) -> Timestamp {
+                self.ts
+            }
+            fn caplen(&self) -> u32 {
+                self.raw.len() as u32
+            }
+            fn origlen(&self) -> u32 {
+                self.raw.len() as u32
+            }
+            fn data(&self) -> &[u8] {
+                self.raw
+            }
+        }
+
+        let build_v6_frag = |src_last: u8, dst_last: u8, off_flags: u16, body: &[u8]| -> Vec<u8> {
+            let mut f = vec![
+                0x00, 0x11, 0x22, 0x33, 0x44, dst_last, 0x66, 0x77, 0x88, 0x99, 0xaa, src_last,
+                0x86, 0xdd, 0x60, 0x00, 0x00, 0x00,
+            ];
+            let plen = (8 + body.len()) as u16;
+            f.extend_from_slice(&plen.to_be_bytes());
+            f.extend_from_slice(&[44, 64]); // Next Header = Fragment (44)
+            f.extend_from_slice(&[
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, src_last,
+            ]);
+            f.extend_from_slice(&[
+                0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, dst_last,
+            ]);
+            f.extend_from_slice(&[17, 0]); // Next Header = UDP (17)
+            f.extend_from_slice(&off_flags.to_be_bytes());
+            f.extend_from_slice(&0x1122_3344u32.to_be_bytes());
+            f.extend_from_slice(body);
+            f
+        };
+
+        let mut vni = VniMapper::new();
+
+        // Uplink: first fragment (off=0, M=1) + terminal fragment (off=1, M=0)
+        let u0 = build_v6_frag(1, 2, 0x0001, &[0xc3, 0x50, 0x00, 0x35, 0, 16, 0, 0]);
+        let u1 = build_v6_frag(1, 2, 0x0008, b"payload!");
+        // Downlink: first fragment (off=0, M=1) + middle (off=1, M=1) + terminal (off=2, M=0)
+        let d0 = build_v6_frag(2, 1, 0x0001, &[0x00, 0x35, 0xc3, 0x50, 0, 24, 0, 0]);
+        let d1 = build_v6_frag(2, 1, 0x0009, b"mid-frag");
+        let d2 = build_v6_frag(2, 1, 0x0010, b"end-frag");
+
+        let pkt_u0 = Packet::from_bytes(&u0, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        let tuple = TupleV6::new(&pkt_u0, &mut vni).unwrap();
+        let mut flow: Flow<TupleV6, ()> = Flow::new(Timestamp(1), tuple, &pkt_u0);
+
+        for (idx, raw) in [&u0, &u1, &d0, &d1, &d2].into_iter().enumerate() {
+            let meta = RawMeta {
+                ts: Timestamp(idx as u64 + 1),
+                raw,
+            };
+            let pkt =
+                Packet::from_bytes(meta.data(), LinkType::Ethernet, ParseMode::Innermost).unwrap();
+            flow.update(&meta, &pkt);
+        }
+
+        assert_eq!(flow.base.metrics.u_pkts, 2);
+        assert_eq!(flow.base.metrics.u_fragments, 2);
+        assert_eq!(flow.base.metrics.u_fragmented_pkts, 1);
+        assert_eq!(flow.base.metrics.d_pkts, 3);
+        assert_eq!(flow.base.metrics.d_fragments, 3);
+        assert_eq!(flow.base.metrics.d_fragmented_pkts, 1);
+
+        // RFC 6946 atomic fragment (off=0, M=0) MUST NOT increment fragment counters
+        let atomic_raw = build_v6_frag(1, 2, 0x0000, &[0xc3, 0x50, 0x00, 0x35, 0, 8, 0, 0]);
+        let atomic_meta = RawMeta {
+            ts: Timestamp(10),
+            raw: &atomic_raw,
+        };
+        let atomic_pkt = Packet::from_bytes(&atomic_raw, LinkType::Ethernet, ParseMode::Innermost)
+            .expect("atomic UDP packet must parse");
+        let atomic_tuple = TupleV6::new(&atomic_pkt, &mut vni).unwrap();
+        let mut atomic_flow: Flow<TupleV6, ()> =
+            Flow::new(Timestamp(10), atomic_tuple, &atomic_pkt);
+        atomic_flow.update(&atomic_meta, &atomic_pkt);
+        assert_eq!(atomic_flow.base.metrics.u_fragments, 0);
+        assert_eq!(atomic_flow.base.metrics.u_fragmented_pkts, 0);
     }
 }

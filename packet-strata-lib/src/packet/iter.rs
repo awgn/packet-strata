@@ -531,6 +531,12 @@ impl<'a> PacketIter<'a> {
         if ether_proto == EtherProto::IPV4 {
             return match Ipv4Header::from_bytes(self.remaining) {
                 Ok((ipv4, rest)) => {
+                    if ipv4.is_fragmenting() {
+                        let net = super::header::NetworkLayer::Ipv4(ipv4.clone());
+                        self.remaining = super::Packet::clamp_to_ip_length(&net, rest, rest);
+                        self.next_layer = NextLayer::Done;
+                        return Some(Ok(Header::Ipv4(ipv4)));
+                    }
                     let proto = ipv4.protocol();
                     self.remaining = rest;
                     // Common case first: transport protocol (TCP, UDP, etc.)
@@ -559,6 +565,12 @@ impl<'a> PacketIter<'a> {
                 let orig = self.remaining;
                 match Ipv6Header::from_bytes(orig) {
                     Ok((ipv6, rest)) => {
+                        if ipv6.is_fragmenting() {
+                            let net = super::header::NetworkLayer::Ipv6(ipv6.clone());
+                            self.remaining = super::Packet::clamp_to_ip_length(&net, rest, rest);
+                            self.next_layer = NextLayer::Done;
+                            return Some(Ok(Header::Ipv6(ipv6)));
+                        }
                         let next_proto = ipv6.upper_protocol();
                         if let Some((srh_buf, skip_after_srh)) = locate_srh_in_packet(orig, &ipv6) {
                             self.remaining = srh_buf;

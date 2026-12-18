@@ -20,6 +20,8 @@ Cargo.lock
 # Test files
 *.pcap
 *.pcapng
+!pcaps/*.pcap
+!pcaps/*.pcapng
 
 # Logs
 *.log

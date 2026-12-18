@@ -189,27 +189,48 @@ fn test_gtp_pcaps() {
         assert_eq!((gtp_ctrl, normal_udp), (2, 2));
     }
 
-    // Mixed capture: 1 GTPv1-U with extension header (-> inner IPv4+TCP) + 1 non-GTP IPv4 fragment
+    // Outer-fragmented GTPv1-U capture (2 IPv4 fragments of ID 0x208c: offset=0 MF=1 + offset=185 MF=0)
     if let Some((dlt, pkts)) = common::read_pcap_packets("gtp-ext-header.pcap") {
         assert_eq!(pkts.len(), 2);
-        let mut tunneled = 0usize;
-        let mut normal = 0usize;
-        for raw in &pkts {
-            let lt = LinkType::from_dlt_or_guess(Some(dlt), raw);
-            common::assert_iter_ok(raw, lt);
-            let pkt = Packet::from_bytes(raw, lt, ParseMode::Innermost).unwrap();
-            if pkt.tunnels().is_empty() {
-                normal += 1;
-                assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
-            } else {
-                assert_eq!(pkt.tunnels().len(), 1);
-                assert!(matches!(pkt.tunnels()[0].tunnel(), TunnelLayer::Gtpv1(_)));
-                assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(_))));
-                assert!(matches!(pkt.transport(), Some(TransportLayer::Tcp(_))));
-                tunneled += 1;
+        let lt0 = LinkType::from_dlt_or_guess(Some(dlt), &pkts[0]);
+        let lt1 = LinkType::from_dlt_or_guess(Some(dlt), &pkts[1]);
+        common::assert_iter_ok(&pkts[0], lt0);
+        common::assert_iter_ok(&pkts[1], lt1);
+
+        // Statelessly, each fragment stops at the outer fragmented IPv4 header without
+        // dissecting truncated inner payload or fabricating L4 ports from fragment 2.
+        let frag0 = Packet::from_bytes(&pkts[0], lt0, ParseMode::Innermost).unwrap();
+        let frag1 = Packet::from_bytes(&pkts[1], lt1, ParseMode::Innermost).unwrap();
+        for frag in [&frag0, &frag1] {
+            assert!(frag.tunnels().is_empty());
+            assert!(frag.transport().is_none());
+            match frag.network() {
+                Some(NetworkLayer::Ipv4(ip4)) => {
+                    assert!(ip4.is_fragmenting());
+                    assert_eq!(ip4.id(), 0x208c);
+                }
+                other => panic!("expected fragmented outer IPv4, got {other:?}"),
             }
         }
-        assert_eq!((tunneled, normal), (1, 1));
+        assert_eq!(frag0.data().len(), 1480);
+        assert_eq!(frag1.data().len(), 44);
+
+        // Once the two outer IPv4 fragments are reassembled, Innermost parsing decapsulates
+        // GTPv1-U (with extension header 0xC0) -> inner IPv4 -> inner TCP.
+        let mut rebuilt = Vec::with_capacity(14 + 20 + 1524);
+        rebuilt.extend_from_slice(&pkts[0][..34]);
+        let total_len = (20 + frag0.data().len() + frag1.data().len()) as u16;
+        rebuilt[16..18].copy_from_slice(&total_len.to_be_bytes());
+        rebuilt[20..22].copy_from_slice(&0u16.to_be_bytes()); // clear MF and fragment offset
+        rebuilt.extend_from_slice(frag0.data());
+        rebuilt.extend_from_slice(frag1.data());
+
+        let full = Packet::from_bytes(&rebuilt, lt0, ParseMode::Innermost).unwrap();
+        assert_eq!(full.tunnels().len(), 1);
+        assert!(matches!(full.tunnels()[0].tunnel(), TunnelLayer::Gtpv1(_)));
+        assert!(matches!(full.network(), Some(NetworkLayer::Ipv4(_))));
+        assert!(matches!(full.transport(), Some(TransportLayer::Tcp(_))));
+        assert_eq!(full.data().len(), 1448);
     }
 
     if let Some((dlt, pkts)) = common::read_pcap_packets("gtpu-5g-pdu-session.pcap") {

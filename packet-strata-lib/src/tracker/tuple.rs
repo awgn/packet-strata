@@ -274,7 +274,7 @@ impl TupleV4 {
         vni: VniId,
     ) -> Option<(IcmpError, Self)> {
         let (ipv4, l4_bytes) = Ipv4Header::from_bytes(payload).ok()?;
-        if l4_bytes.len() < 4 {
+        if ipv4.fragment_offset() > 0 || l4_bytes.len() < 4 {
             return None;
         }
         let protocol = ipv4.header.protocol();
@@ -468,7 +468,11 @@ impl TupleV6 {
         vni: VniId,
     ) -> Option<(IcmpError, Self)> {
         let (ipv6, l4_bytes) = Ipv6Header::from_bytes(payload).ok()?;
-        if l4_bytes.len() < 4 {
+        if ipv6
+            .fragment_info()
+            .is_some_and(|frag| frag.fragment_offset > 0)
+            || l4_bytes.len() < 4
+        {
             return None;
         }
         let protocol = ipv6.upper_protocol();
@@ -838,5 +842,80 @@ mod tests {
         let tuple = TupleV6::new(&pkt, &mut vni).unwrap();
         // Falls back safely without panicking
         assert_eq!(tuple.protocol, IpProto::IPV6_HOPOPT);
+    }
+
+    #[test]
+    fn test_icmp_and_icmp6_error_fragment_offset_guard() {
+        // 1. IPv4 ICMP Time Exceeded (type=11, code=1) quoting first fragment (off=0, MF=1)
+        //    vs non-first fragment (off=1, MF=0)
+        let build_icmp4_time_exceeded = |inner_flags_off: u16, inner_l4: &[u8; 8]| -> Vec<u8> {
+            let mut inner_ip = Vec::with_capacity(28);
+            inner_ip.extend_from_slice(&[0x45, 0x00, 0x00, 28]);
+            inner_ip.extend_from_slice(&0x1234u16.to_be_bytes());
+            inner_ip.extend_from_slice(&inner_flags_off.to_be_bytes());
+            inner_ip.extend_from_slice(&[64, 6, 0, 0]); // TCP
+            inner_ip.extend_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
+            inner_ip.extend_from_slice(inner_l4);
+
+            let mut outer = Vec::with_capacity(14 + 20 + 8 + inner_ip.len());
+            outer.extend_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x08, 0x00]);
+            let outer_tot = (20 + 8 + inner_ip.len()) as u16;
+            outer.extend_from_slice(&[0x45, 0x00]);
+            outer.extend_from_slice(&outer_tot.to_be_bytes());
+            outer.extend_from_slice(&[0, 1, 0, 0, 64, 1, 0, 0]); // ICMP (1)
+            outer.extend_from_slice(&[192, 0, 2, 1, 10, 0, 0, 1]);
+            outer.extend_from_slice(&[11, 1, 0, 0, 0, 0, 0, 0]); // Time Exceeded, code 1
+            outer.extend_from_slice(&inner_ip);
+            outer
+        };
+
+        // First fragment (offset=0, MF=1): ports 50000 -> 443 are genuine L4 ports
+        let icmp4_first = build_icmp4_time_exceeded(0x2000, &[0xc3, 0x50, 0x01, 0xbb, 0, 0, 0, 1]);
+        let pkt4_first =
+            Packet::from_bytes(&icmp4_first, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        let (_, t4) = TupleV4::from_icmp_error(&pkt4_first, VniId::default())
+            .expect("first fragment in ICMP error carries valid L4 ports");
+        assert_eq!((t4.src_port, t4.dst_port), (50000, 443));
+
+        // Non-first fragment (offset=1, MF=0): payload bytes MUST NOT be read as ports
+        let icmp4_nonfirst = build_icmp4_time_exceeded(0x0001, b"GET /foo");
+        let pkt4_nonfirst =
+            Packet::from_bytes(&icmp4_nonfirst, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert!(TupleV4::from_icmp_error(&pkt4_nonfirst, VniId::default()).is_none());
+
+        // 2. IPv6 ICMPv6 Time Exceeded (type=3, code=1) quoting first fragment (off=0, M=1)
+        //    vs non-first fragment (off=1, M=0)
+        let a = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let b = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        let rtr = [
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff,
+        ];
+
+        let build_icmp6_time_exceeded = |off_flags: u16, inner_l4: &[u8; 8]| -> Vec<u8> {
+            let mut body = Vec::with_capacity(8 + 40 + 8 + 8);
+            body.extend_from_slice(&[3, 1, 0, 0, 0, 0, 0, 0]); // ICMPv6 Time Exceeded, code 1
+            body.extend_from_slice(&[0x60, 0x00, 0x00, 0x00]);
+            body.extend_from_slice(&16u16.to_be_bytes()); // 8B Frag + 8B payload
+            body.extend_from_slice(&[44, 64]); // Next = Fragment (44)
+            body.extend_from_slice(&a);
+            body.extend_from_slice(&b);
+            body.extend_from_slice(&[17, 0]); // Next = UDP (17)
+            body.extend_from_slice(&off_flags.to_be_bytes());
+            body.extend_from_slice(&0xdead_beefu32.to_be_bytes());
+            body.extend_from_slice(inner_l4);
+            build_eth_ipv6(rtr, a, 58, &body)
+        };
+
+        let icmp6_first = build_icmp6_time_exceeded(0x0001, &[0xc3, 0x50, 0x00, 0x35, 0, 16, 0, 0]);
+        let pkt6_first =
+            Packet::from_bytes(&icmp6_first, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        let (_, t6) = TupleV6::from_icmp_error(&pkt6_first, VniId::default())
+            .expect("first IPv6 fragment in ICMPv6 error carries valid L4 ports");
+        assert_eq!((t6.src_port, t6.dst_port), (50000, 53));
+
+        let icmp6_nonfirst = build_icmp6_time_exceeded(0x0008, b"DNS-DATA");
+        let pkt6_nonfirst =
+            Packet::from_bytes(&icmp6_nonfirst, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert!(TupleV6::from_icmp_error(&pkt6_nonfirst, VniId::default()).is_none());
     }
 }

@@ -12,6 +12,64 @@ pub const EXT_MOBILITY: u8 = 135; // Mobility
 pub const EXT_AH: u8 = 51; // Authentication Header
 pub const EXT_ESP: u8 = 50; // Encapsulating Security Payload
 
+/// Parsed IPv6 `Fragment (44)` extension header metadata and offsets (RFC 8200 §4.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ipv6FragmentInfo {
+    /// Byte length of extension headers preceding the 8-byte `Fragment` header (`0` when
+    /// `Ipv6Header::next_header() == IpProto::IPV6_FRAG`).
+    pub unfrag_ext_len: usize,
+    /// Byte offset relative to the start of the 40-byte IPv6 base header of the `Next Header`
+    /// field that pointed to `IpProto::IPV6_FRAG (44)` (`6` when `unfrag_ext_len == 0`, or
+    /// `40 + last_unfrag_ext_offset` otherwise).
+    pub prev_next_hdr_offset: usize,
+    /// First header of the Fragmentable Part (`Next Header` byte `0` of the `Fragment` header).
+    pub next_header: IpProto,
+    /// 13-bit fragment offset in 8-octet units (`byte_offset = fragment_offset * 8`).
+    pub fragment_offset: u16,
+    /// `M` (`More Fragments`) bit (`true` when further fragments follow).
+    pub more_fragments: bool,
+    /// 32-bit datagram `Identification` value.
+    pub identification: u32,
+}
+
+impl Ipv6FragmentInfo {
+    /// Returns `true` when this `Fragment` header splits the datagram across multiple packets
+    /// (`fragment_offset > 0 || more_fragments`), excluding RFC 6946 atomic fragments.
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_fragmenting(&self) -> bool {
+        self.fragment_offset > 0 || self.more_fragments
+    }
+
+    /// Returns `true` when this is an RFC 6946 atomic fragment (`fragment_offset == 0 && !more_fragments`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_atomic(&self) -> bool {
+        self.fragment_offset == 0 && !self.more_fragments
+    }
+
+    /// Returns `true` when this is the initial non-atomic fragment (`fragment_offset == 0 && more_fragments`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_first_fragment(&self) -> bool {
+        self.fragment_offset == 0 && self.more_fragments
+    }
+
+    /// Returns `true` when this is the terminal non-atomic fragment (`fragment_offset > 0 && !more_fragments`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_last_fragment(&self) -> bool {
+        self.fragment_offset > 0 && !self.more_fragments
+    }
+
+    /// Returns the byte offset of this fragment's payload inside the Fragmentable Part.
+    #[inline(always)]
+    #[must_use]
+    pub const fn byte_offset(&self) -> usize {
+        (self.fragment_offset as usize) * 8
+    }
+}
+
 /// IPv6 Extension Header Element
 #[derive(Debug, Clone)]
 pub enum Ipv6ExtensionHeader<'a> {
@@ -226,6 +284,11 @@ impl<'a> Iterator for Ipv6ExtensionHeadersIter<'a> {
 
                 self.cursor = &self.cursor[8..];
                 self.next_header = next_header;
+                // Per RFC 8200 §4.5, headers after a non-atomic Fragment header belong to the
+                // Fragmentable Part (split across fragments or absent when offset > 0).
+                if fragment_offset > 0 || more_fragments {
+                    self.finished = true;
+                }
 
                 Ok(Ipv6ExtensionHeader::Fragment {
                     next_header,

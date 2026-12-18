@@ -217,6 +217,18 @@ impl<'a> Packet<'a> {
 
         if ether_proto == EtherProto::IPV4 {
             let (ipv4, rest) = Ipv4Header::from_bytes(remaining)?;
+            if ipv4.is_fragmenting() {
+                let net = NetworkLayer::Ipv4(ipv4);
+                let payload = Self::clamp_to_ip_length(&net, rest, rest);
+                return Ok(Packet {
+                    link,
+                    arp: None,
+                    network: Some(net),
+                    transport: None,
+                    tunnel: SmallVec::new(),
+                    data: payload,
+                });
+            }
             let proto = ipv4.protocol();
             if proto != IpProto::IP_ENCAP && proto != IpProto::IPV6 {
                 return Self::parse_transport_fast(
@@ -265,7 +277,7 @@ impl<'a> Packet<'a> {
     /// A zero or sub-header declared length (segmentation offload, malformed packet)
     /// leaves the slice untouched rather than inventing a length.
     #[inline(always)]
-    fn clamp_to_ip_length<'b>(
+    pub(crate) fn clamp_to_ip_length<'b>(
         net: &NetworkLayer<'_>,
         remaining: &[u8],
         rest: &'b [u8],
@@ -465,6 +477,18 @@ impl<'a> Packet<'a> {
         match ether_proto {
             EtherProto::IPV6 => {
                 let (ipv6, rest) = Ipv6Header::from_bytes(remaining)?;
+                if ipv6.is_fragmenting() {
+                    let net = NetworkLayer::Ipv6(ipv6);
+                    let payload = Self::clamp_to_ip_length(&net, rest, rest);
+                    return Ok(Packet {
+                        link,
+                        arp: None,
+                        network: Some(net),
+                        transport: None,
+                        tunnel: SmallVec::new(),
+                        data: payload,
+                    });
+                }
                 let next_proto = ipv6.upper_protocol();
                 let has_srh = locate_srh_in_packet(remaining, &ipv6).is_some();
                 if !has_srh
@@ -575,6 +599,7 @@ impl<'a> Packet<'a> {
                     match Self::parse_network(remaining, ether_proto)? {
                         NetworkResult::Network(net, next, rest) => {
                             network = Some(net.clone());
+                            transport = None;
                             outer_ip_for_tunnel = Some(net);
                             next_layer = next;
                             remaining = rest;
@@ -800,6 +825,11 @@ impl<'a> Packet<'a> {
         match ether_proto {
             EtherProto::IPV4 => {
                 let (ipv4, rest) = Ipv4Header::from_bytes(buf)?;
+                if ipv4.is_fragmenting() {
+                    let net = NetworkLayer::Ipv4(ipv4);
+                    let clamped = Self::clamp_to_ip_length(&net, rest, rest);
+                    return Ok(NetworkResult::Network(net, NextLayer::Done, clamped));
+                }
                 let proto = ipv4.protocol();
 
                 if proto == IpProto::IP_ENCAP {
@@ -826,6 +856,11 @@ impl<'a> Packet<'a> {
             }
             EtherProto::IPV6 => {
                 let (ipv6, rest) = Ipv6Header::from_bytes(buf)?;
+                if ipv6.is_fragmenting() {
+                    let net = NetworkLayer::Ipv6(ipv6);
+                    let clamped = Self::clamp_to_ip_length(&net, rest, rest);
+                    return Ok(NetworkResult::Network(net, NextLayer::Done, clamped));
+                }
                 let next_proto = ipv6.upper_protocol();
                 if let Some((srh_buf, skip_after_srh)) = locate_srh_in_packet(buf, &ipv6) {
                     return Ok(NetworkResult::Network(
@@ -1664,8 +1699,8 @@ impl<'a> Packet<'a> {
 
         enum LastNet {
             None,
-            V4([u8; 4], [u8; 4], IpProto),
-            V6([u8; 16], [u8; 16], IpProto),
+            V4([u8; 4], [u8; 4], IpProto, bool),
+            V6([u8; 16], [u8; 16], IpProto, bool),
         }
 
         let mut iter = PacketIter::new(buf, link_type);
@@ -1683,6 +1718,7 @@ impl<'a> Packet<'a> {
                         ipv4.src_ip().octets(),
                         ipv4.dst_ip().octets(),
                         ipv4.protocol(),
+                        ipv4.is_fragmenting(),
                     );
                     last_ports = None;
                 }
@@ -1691,6 +1727,7 @@ impl<'a> Packet<'a> {
                         ipv6.src_ip().octets(),
                         ipv6.dst_ip().octets(),
                         ipv6.upper_protocol(),
+                        ipv6.is_fragmenting(),
                     );
                     last_ports = None;
                 }
@@ -1730,14 +1767,20 @@ impl<'a> Packet<'a> {
         };
 
         match last_net {
-            LastNet::V4(src, dst, proto) => {
-                let (sp, dp) =
-                    last_ports.unwrap_or_else(|| extract_truncated_ports(proto, iter.remaining()));
+            LastNet::V4(src, dst, proto, is_frag) => {
+                let (sp, dp) = if is_frag {
+                    (0, 0)
+                } else {
+                    last_ports.unwrap_or_else(|| extract_truncated_ports(proto, iter.remaining()))
+                };
                 hash_ipv4_5tuple(src, dst, proto, sp, dp)
             }
-            LastNet::V6(src, dst, proto) => {
-                let (sp, dp) =
-                    last_ports.unwrap_or_else(|| extract_truncated_ports(proto, iter.remaining()));
+            LastNet::V6(src, dst, proto, is_frag) => {
+                let (sp, dp) = if is_frag {
+                    (0, 0)
+                } else {
+                    last_ports.unwrap_or_else(|| extract_truncated_ports(proto, iter.remaining()))
+                };
                 hash_ipv6_5tuple(src, dst, proto, sp, dp)
             }
             LastNet::None => {
@@ -2170,5 +2213,252 @@ mod tests {
                 let _ = Packet::steering_hash_with_dlt(sample, dlt, ParseMode::Innermost);
             }
         }
+    }
+
+    #[test]
+    fn test_ipv4_and_ipv6_8byte_fragments_atomic_and_steering_parity() {
+        use crate::packet::iter::{Header, PacketIter};
+
+        // 1. 8-byte IPv4 first fragment (offset=0, MF=1), middle fragment (offset=1, MF=1),
+        //    and reverse terminal fragment (offset=2, MF=0), all padded to 60B Ethernet minimum.
+        let build_ipv4_frag = |flags_off: u16, payload8: &[u8; 8], swap_dir: bool| -> Vec<u8> {
+            let mut f = Vec::with_capacity(60);
+            let (smac, dmac, sip, dip) = if !swap_dir {
+                (
+                    [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+                    [0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb],
+                    [10, 1, 2, 3],
+                    [10, 1, 2, 4],
+                )
+            } else {
+                (
+                    [0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb],
+                    [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+                    [10, 1, 2, 4],
+                    [10, 1, 2, 3],
+                )
+            };
+            f.extend_from_slice(&dmac);
+            f.extend_from_slice(&smac);
+            f.extend_from_slice(&0x0800u16.to_be_bytes());
+            f.extend_from_slice(&[0x45, 0x00]);
+            f.extend_from_slice(&28u16.to_be_bytes()); // 20B IPv4 + 8B fragment payload
+            f.extend_from_slice(&0x4242u16.to_be_bytes());
+            f.extend_from_slice(&flags_off.to_be_bytes());
+            f.extend_from_slice(&[64, 6, 0x00, 0x00]); // TCP
+            f.extend_from_slice(&sip);
+            f.extend_from_slice(&dip);
+            f.extend_from_slice(payload8);
+            f.resize(60, 0xEE); // non-zero Ethernet trailer padding
+            f
+        };
+
+        // First 8 bytes of TCP header (ports 54321 -> 80 + seq) with MF=1, offset=0
+        let v4_frag0 = build_ipv4_frag(0x2000, &[0xd4, 0x31, 0x00, 0x50, 0, 0, 0, 1], false);
+        // Second 8 bytes of TCP header (ack + flags) with MF=1, offset=1 (8 bytes)
+        let v4_frag1 = build_ipv4_frag(0x2001, &[0, 0, 0, 2, 0x50, 0x18, 0x20, 0x00], false);
+        // Reverse-direction fragment (for symmetric hash parity)
+        let v4_frag_rev = build_ipv4_frag(0x0002, b"GET / HT", true);
+
+        for (raw, expected) in [
+            (&v4_frag0, &[0xd4, 0x31, 0x00, 0x50, 0, 0, 0, 1][..]),
+            (&v4_frag1, &[0, 0, 0, 2, 0x50, 0x18, 0x20, 0x00][..]),
+            (&v4_frag_rev, &b"GET / HT"[..]),
+        ] {
+            let pkt = Packet::from_bytes(raw, LinkType::Ethernet, ParseMode::Innermost)
+                .expect("8-byte IPv4 fragment must not fail with TCPHeader TooShort");
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv4(ip)) if ip.is_fragmenting()));
+            assert!(pkt.transport().is_none());
+            assert_eq!(pkt.data(), expected); // 18B Ethernet trailer padding stripped!
+
+            let mut iter = PacketIter::new(raw, LinkType::Ethernet);
+            let headers: Vec<_> = iter
+                .by_ref()
+                .collect::<Result<Vec<_>, _>>()
+                .expect("PacketIter must not fail on 8-byte IPv4 fragment");
+            assert_eq!(headers.len(), 2); // Ethernet + Ipv4 only
+            assert!(matches!(headers[1], Header::Ipv4(_)));
+            assert_eq!(iter.remaining(), expected); // PacketIter::remaining() also strips L2 padding!
+
+            // symmetric_hash, steering_hash, and steering_hash_truncated all agree (ports = 0,0)
+            assert_eq!(
+                pkt.symmetric_hash(),
+                Packet::steering_hash(raw, LinkType::Ethernet, ParseMode::Innermost)
+            );
+            assert_eq!(
+                pkt.symmetric_hash(),
+                Packet::steering_hash_truncated(raw, LinkType::Ethernet, ParseMode::Innermost)
+            );
+        }
+        // All fragments of both directions share the same L3 symmetric hash (no payload bytes scraped as ports)
+        let h_v4_0 = Packet::steering_hash(&v4_frag0, LinkType::Ethernet, ParseMode::Innermost);
+        let h_v4_1 = Packet::steering_hash(&v4_frag1, LinkType::Ethernet, ParseMode::Innermost);
+        let h_v4_r = Packet::steering_hash(&v4_frag_rev, LinkType::Ethernet, ParseMode::Innermost);
+        assert_eq!(h_v4_0, h_v4_1);
+        assert_eq!(h_v4_0, h_v4_r);
+
+        // 2. IPv6 8-byte non-atomic fragments (incl. trailing padding & reverse direction) vs RFC 6946 atomic fragment
+        let build_ipv6_frag = |off_flags: u16, payload: &[u8], swap_dir: bool| -> Vec<u8> {
+            let (dmac, smac, sip, dip) = if !swap_dir {
+                (
+                    [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+                    [0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb],
+                    [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                    [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+                )
+            } else {
+                (
+                    [0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb],
+                    [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+                    [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+                    [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                )
+            };
+            let mut f = Vec::with_capacity(62 + payload.len());
+            f.extend_from_slice(&dmac);
+            f.extend_from_slice(&smac);
+            f.extend_from_slice(&0x86ddu16.to_be_bytes());
+            f.extend_from_slice(&[0x60, 0x00, 0x00, 0x00]);
+            let plen = (8 + payload.len()) as u16;
+            f.extend_from_slice(&plen.to_be_bytes());
+            f.extend_from_slice(&[44, 64]); // Next Header = Fragment (44)
+            f.extend_from_slice(&sip);
+            f.extend_from_slice(&dip);
+            f.extend_from_slice(&[6, 0]); // Next Header = TCP (6), Reserved = 0
+            f.extend_from_slice(&off_flags.to_be_bytes());
+            f.extend_from_slice(&0x0102_0304u32.to_be_bytes());
+            f.extend_from_slice(payload);
+            f
+        };
+
+        let v6_frag0 = build_ipv6_frag(0x0001, &[0xd4, 0x31, 0x00, 0x50, 0, 0, 0, 1], false); // off=0, M=1
+        let mut v6_frag1 = build_ipv6_frag(0x0008, b"GET /v6 ", false); // off=1 (8B), M=0
+        v6_frag1.extend_from_slice(&[0xEE; 6]); // trailing padding beyond IPv6 payload_length
+        let v6_frag_rev = build_ipv6_frag(0x0009, b"HTTP/1.1", true); // reverse direction, off=1, M=1
+        for (raw, expected) in [
+            (&v6_frag0, &[0xd4, 0x31, 0x00, 0x50, 0, 0, 0, 1][..]),
+            (&v6_frag1, &b"GET /v6 "[..]),
+            (&v6_frag_rev, &b"HTTP/1.1"[..]),
+        ] {
+            let pkt = Packet::from_bytes(raw, LinkType::Ethernet, ParseMode::Innermost)
+                .expect("8-byte IPv6 fragment must stop cleanly at IPv6 layer");
+            assert!(matches!(pkt.network(), Some(NetworkLayer::Ipv6(ip)) if ip.is_fragmenting()));
+            assert!(pkt.transport().is_none());
+            assert_eq!(pkt.data(), expected);
+
+            let mut iter = PacketIter::new(raw, LinkType::Ethernet);
+            let headers: Vec<_> = iter
+                .by_ref()
+                .collect::<Result<Vec<_>, _>>()
+                .expect("PacketIter must stop cleanly on IPv6 fragment");
+            assert_eq!(headers.len(), 2);
+            assert!(matches!(headers[1], Header::Ipv6(_)));
+            assert_eq!(iter.remaining(), expected);
+            assert_eq!(
+                pkt.symmetric_hash(),
+                Packet::steering_hash_truncated(raw, LinkType::Ethernet, ParseMode::Innermost)
+            );
+        }
+        let h_v6_0 = Packet::steering_hash(&v6_frag0, LinkType::Ethernet, ParseMode::Innermost);
+        assert_eq!(
+            h_v6_0,
+            Packet::steering_hash(&v6_frag1, LinkType::Ethernet, ParseMode::Innermost)
+        );
+        assert_eq!(
+            h_v6_0,
+            Packet::steering_hash(&v6_frag_rev, LinkType::Ethernet, ParseMode::Innermost)
+        );
+
+        // Crafted double IPv6 Fragment header (atomic off=0 M=0 -> non-atomic off=1 M=0) MUST NOT bypass fragment guard!
+        let mut v6_double_frag = Vec::new();
+        v6_double_frag.extend_from_slice(&v6_frag0[..54]); // Eth (14B) + IPv6 base (40B)
+        v6_double_frag[18..20].copy_from_slice(&24u16.to_be_bytes()); // 8B Frag1 + 8B Frag2 + 8B payload
+        v6_double_frag.extend_from_slice(&[44, 0, 0x00, 0x00, 0, 0, 0, 1]); // atomic Fragment -> Next=Fragment(44)
+        v6_double_frag.extend_from_slice(&[6, 0, 0x00, 0x08, 0, 0, 0, 2]); // non-atomic Fragment off=1 M=0 -> Next=TCP(6)
+        v6_double_frag.extend_from_slice(b"NO-PORTS");
+        let double_pkt =
+            Packet::from_bytes(&v6_double_frag, LinkType::Ethernet, ParseMode::Innermost).unwrap();
+        assert!(
+            matches!(double_pkt.network(), Some(NetworkLayer::Ipv6(ip)) if ip.is_fragmenting())
+        );
+        assert!(double_pkt.transport().is_none());
+        assert_eq!(double_pkt.data(), b"NO-PORTS");
+        assert_eq!(
+            Packet::steering_hash(&v6_double_frag, LinkType::Ethernet, ParseMode::Innermost),
+            h_v6_0
+        );
+
+        // RFC 6946 atomic fragment (off=0, M=0) with full 20B TCP header MUST parse TransportLayer::Tcp!
+        let mut tcp20 = Vec::with_capacity(24);
+        tcp20.extend_from_slice(&54321u16.to_be_bytes());
+        tcp20.extend_from_slice(&80u16.to_be_bytes());
+        tcp20.extend_from_slice(&1u32.to_be_bytes());
+        tcp20.extend_from_slice(&2u32.to_be_bytes());
+        tcp20.extend_from_slice(&[0x50, 0x18, 0x20, 0x00, 0, 0, 0, 0]);
+        tcp20.extend_from_slice(b"OK");
+        let v6_atomic = build_ipv6_frag(0x0000, &tcp20, false);
+        let atomic_pkt = Packet::from_bytes(&v6_atomic, LinkType::Ethernet, ParseMode::Innermost)
+            .expect("RFC 6946 atomic fragment must parse through to TCP");
+        match atomic_pkt.transport() {
+            Some(TransportLayer::Tcp(tcp)) => {
+                assert_eq!(tcp.src_port(), 54321);
+                assert_eq!(tcp.dst_port(), 80);
+            }
+            other => panic!("expected TCP transport on RFC 6946 atomic fragment, got {other:?}"),
+        }
+        assert_eq!(atomic_pkt.data(), b"OK");
+
+        // 3. Outer-fragmented VXLAN stops at outer IPv4; inner-fragmented VXLAN (IPv4 and IPv6)
+        //    records VXLAN tunnel and stops cleanly at inner IP
+        let mut outer_frag_vxlan = create_vxlan_packet();
+        outer_frag_vxlan[20..22].copy_from_slice(&0x2000u16.to_be_bytes()); // outer MF=1
+        let outer_parsed =
+            Packet::from_bytes(&outer_frag_vxlan, LinkType::Ethernet, ParseMode::Innermost)
+                .unwrap();
+        assert!(outer_parsed.tunnels().is_empty());
+        assert!(outer_parsed.transport().is_none());
+
+        let mut inner_frag_vxlan = create_vxlan_packet();
+        // Inner IPv4 starts at 14 (Eth) + 20 (IPv4) + 8 (UDP) + 8 (VXLAN) + 14 (Inner Eth) = 64
+        inner_frag_vxlan[64 + 6..64 + 8].copy_from_slice(&0x2000u16.to_be_bytes()); // inner MF=1
+        let inner_parsed =
+            Packet::from_bytes(&inner_frag_vxlan, LinkType::Ethernet, ParseMode::Innermost)
+                .unwrap();
+        assert_eq!(inner_parsed.tunnels().len(), 1);
+        assert!(matches!(
+            inner_parsed.network(),
+            Some(NetworkLayer::Ipv4(ip)) if ip.is_fragmenting()
+        ));
+        assert!(inner_parsed.transport().is_none());
+
+        let mut inner_v6_frag_vxlan = Vec::new();
+        inner_v6_frag_vxlan.extend_from_slice(&create_vxlan_packet()[..50]); // Eth(14) + IPv4(20) + UDP(8) + VXLAN(8)
+        inner_v6_frag_vxlan.extend_from_slice(&v6_frag1); // Inner Eth(14) + fragmented IPv6 + 8B payload + 6B padding
+        let outer_udp_len = (8 + 8 + v6_frag1.len()) as u16;
+        let outer_ip_len = 20 + outer_udp_len;
+        inner_v6_frag_vxlan[16..18].copy_from_slice(&outer_ip_len.to_be_bytes());
+        inner_v6_frag_vxlan[38..40].copy_from_slice(&outer_udp_len.to_be_bytes());
+
+        let inner_v6_parsed = Packet::from_bytes(
+            &inner_v6_frag_vxlan,
+            LinkType::Ethernet,
+            ParseMode::Innermost,
+        )
+        .unwrap();
+        assert_eq!(inner_v6_parsed.tunnels().len(), 1);
+        assert!(matches!(
+            inner_v6_parsed.network(),
+            Some(NetworkLayer::Ipv6(ip)) if ip.is_fragmenting()
+        ));
+        assert!(inner_v6_parsed.transport().is_none());
+        assert_eq!(inner_v6_parsed.data(), b"GET /v6 ");
+
+        let mut inner_v6_iter = PacketIter::new(&inner_v6_frag_vxlan, LinkType::Ethernet);
+        let inner_v6_hdrs: Vec<_> = inner_v6_iter
+            .by_ref()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(inner_v6_hdrs.len(), 6); // Eth, IPv4, UDP, VXLAN, Inner Eth, Inner IPv6
+        assert_eq!(inner_v6_iter.remaining(), b"GET /v6 ");
     }
 }

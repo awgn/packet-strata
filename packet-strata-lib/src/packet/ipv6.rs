@@ -108,6 +108,7 @@ use zerocopy::byteorder::{BigEndian, U16};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::packet::ipv6::ext::Ipv6ExtensionHeadersIter;
+pub use crate::packet::ipv6::ext::Ipv6FragmentInfo;
 use crate::packet::protocol::IpProto;
 use crate::packet::{HeaderParser, PacketHeader};
 
@@ -295,8 +296,18 @@ impl Ipv6Header {
                 if len + 8 > bytes_available {
                     return None;
                 }
-                next_hdr = IpProto::from(buf[len]);
+                let frag_next = IpProto::from(buf[len]);
+                let offset_flags = u16::from_be_bytes([buf[len + 2], buf[len + 3]]);
                 len += 8;
+                // Stop immediately after a non-atomic Fragment header (RFC 8200 §4.5):
+                // post-Fragment extension headers belong to the Fragmentable Part (only present
+                // at offset 0 and potentially split across fragments). RFC 6946 atomic fragments
+                // (fragment_offset == 0 && !more_fragments) carry the complete packet inline and
+                // continue walking upper extension headers.
+                if (offset_flags & 0xFFF9) != 0 {
+                    return Some((len, frag_next, true));
+                }
+                next_hdr = frag_next;
             } else if next_hdr == IPV6_NEXT_AH {
                 // Authentication Header (RFC 4302):
                 // - Byte 0: Next Header
@@ -406,6 +417,103 @@ impl<'a> Ipv6HeaderExt<'a> {
         } else {
             crate::packet::detect::find_ipv6_upper_protocol(self)
         }
+    }
+
+    /// Inspects `raw_extensions` for an IPv6 `Fragment (44)` extension header.
+    ///
+    /// Returns `None` in $O(1)$ without scanning when `self.raw_extensions.is_empty()`.
+    #[inline(always)]
+    pub fn fragment_info(&self) -> Option<Ipv6FragmentInfo> {
+        if self.raw_extensions.is_empty() {
+            return None;
+        }
+        self.find_fragment_info_slow()
+    }
+
+    /// Returns `true` when this IPv6 packet carries a non-atomic `Fragment (44)` extension
+    /// header (`fragment_offset > 0 || more_fragments`), requiring L3 reassembly before L4
+    /// or inner-tunnel dissection. Returns `false` for extension-free IPv6 packets (single
+    /// slice-empty check) and RFC 6946 atomic fragments (`fragment_offset == 0 && !more_fragments`).
+    #[inline(always)]
+    pub fn is_fragmenting(&self) -> bool {
+        !self.raw_extensions.is_empty()
+            && self
+                .find_fragment_info_slow()
+                .is_some_and(|info| info.is_fragmenting())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_fragment_info_slow(&self) -> Option<Ipv6FragmentInfo> {
+        let exts = self.raw_extensions;
+        let mut pos = 0usize;
+        let mut prev_next_hdr_offset = 6usize;
+        let mut current = self.header.next_header();
+        let mut first_atomic: Option<Ipv6FragmentInfo> = None;
+
+        for _ in 0..32 {
+            match current {
+                IPV6_NEXT_FRAGMENT => {
+                    let Some(frag) = exts.get(pos..pos + 8) else {
+                        return first_atomic;
+                    };
+                    let next_header = IpProto::from(frag[0]);
+                    let offset_flags = u16::from_be_bytes([frag[2], frag[3]]);
+                    let fragment_offset = (offset_flags >> 3) & 0x1FFF;
+                    let more_fragments = (offset_flags & 0x0001) != 0;
+                    let identification = u32::from_be_bytes([frag[4], frag[5], frag[6], frag[7]]);
+                    let info = Ipv6FragmentInfo {
+                        unfrag_ext_len: pos,
+                        prev_next_hdr_offset,
+                        next_header,
+                        fragment_offset,
+                        more_fragments,
+                        identification,
+                    };
+                    if info.is_fragmenting() {
+                        return Some(info);
+                    }
+                    if first_atomic.is_none() {
+                        first_atomic = Some(info);
+                    }
+                    prev_next_hdr_offset = Ipv6Header::FIXED_LEN + pos;
+                    pos += 8;
+                    current = next_header;
+                }
+                IPV6_NEXT_AH => {
+                    let Some(hdr) = exts.get(pos..pos + 2) else {
+                        return first_atomic;
+                    };
+                    let next = IpProto::from(hdr[0]);
+                    let ext_len = (hdr[1] as usize + 2) * 4;
+                    if ext_len < 12 || pos + ext_len > exts.len() {
+                        return first_atomic;
+                    }
+                    prev_next_hdr_offset = Ipv6Header::FIXED_LEN + pos;
+                    pos += ext_len;
+                    current = next;
+                }
+                IPV6_NEXT_HOPBYHOP | IPV6_NEXT_ROUTING | IPV6_NEXT_DSTOPTS | IPV6_NEXT_MOBILITY => {
+                    let Some(hdr) = exts.get(pos..pos + 2) else {
+                        return first_atomic;
+                    };
+                    let next = IpProto::from(hdr[0]);
+                    let ext_len = (hdr[1] as usize + 1) * 8;
+                    if pos + ext_len > exts.len() {
+                        return first_atomic;
+                    }
+                    prev_next_hdr_offset = Ipv6Header::FIXED_LEN + pos;
+                    pos += ext_len;
+                    current = next;
+                }
+                _ => return first_atomic,
+            }
+            if pos >= exts.len() {
+                break;
+            }
+        }
+
+        first_atomic
     }
 }
 
@@ -1284,5 +1392,152 @@ mod tests {
             }
             _ => panic!("Expected Routing header"),
         }
+    }
+
+    #[test]
+    fn test_ipv6_fragment_info_non_atomic_vs_atomic() {
+        // 1. Extension-free IPv6: fragment_info() is None and is_fragmenting() is false
+        let plain = create_test_packet();
+        let (plain_ext, _) = Ipv6Header::from_bytes(&plain).unwrap();
+        assert!(plain_ext.fragment_info().is_none());
+        assert!(!plain_ext.is_fragmenting());
+
+        // 2. Chained HopByHop (8B) -> DstOpts (8B) -> non-atomic Fragment (8B, Next=DstOpts(60),
+        //    offset=0, M=1, id=0xdeadbeef) -> 8B truncated post-Fragment DstOpts slice
+        let mut frag0 = create_test_packet();
+        frag0[6] = IPV6_NEXT_HOPBYHOP.into();
+        frag0.extend_from_slice(&[IPV6_NEXT_DSTOPTS.into(), 0, 1, 4, 0, 0, 0, 0]); // HopByHop (offset 40..48)
+        frag0.extend_from_slice(&[IPV6_NEXT_FRAGMENT.into(), 0, 1, 4, 0, 0, 0, 0]); // DstOpts (offset 48..56)
+        frag0.extend_from_slice(&[
+            IPV6_NEXT_DSTOPTS.into(), // Fragmentable Part starts with a 24B DstOpts split across fragments
+            0,
+            0x00,
+            0x01, // offset=0, M=1
+            0xde,
+            0xad,
+            0xbe,
+            0xef,
+        ]);
+        // Only the first 8 bytes of that 24-byte post-Fragment DstOpts fit in this 8-byte fragment!
+        frag0.extend_from_slice(&[IPV6_NEXT_TCP.into(), 2, 1, 4, 0, 0, 0, 0]);
+        let plen0 = (frag0.len() - 40) as u16;
+        frag0[4..6].copy_from_slice(&plen0.to_be_bytes());
+
+        let (frag0_ext, frag0_payload) = Ipv6Header::from_bytes(&frag0).unwrap();
+        // Extension parsing stops right after the 8B Fragment header (8 + 8 + 8 = 24 bytes)
+        assert_eq!(frag0_ext.raw_extensions.len(), 24);
+        assert_eq!(frag0_payload.len(), 8);
+        assert!(frag0_ext.is_fragmenting());
+        let info0 = frag0_ext.fragment_info().expect("expected fragment info");
+        assert_eq!(info0.unfrag_ext_len, 16);
+        assert_eq!(info0.prev_next_hdr_offset, 48);
+        assert_eq!(
+            frag0[info0.prev_next_hdr_offset],
+            u8::from(IPV6_NEXT_FRAGMENT)
+        );
+        assert_eq!(info0.next_header, IPV6_NEXT_DSTOPTS);
+        assert_eq!(info0.fragment_offset, 0);
+        assert_eq!(info0.byte_offset(), 0);
+        assert!(info0.more_fragments);
+        assert!(info0.is_first_fragment());
+        assert!(!info0.is_last_fragment());
+        assert!(!info0.is_atomic());
+        assert_eq!(info0.identification, 0xdead_beef);
+        // Extension iterator stops cleanly after the non-atomic Fragment header without TooShort error
+        let parsed_exts: Vec<_> = frag0_ext
+            .extensions()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("extensions iter should stop cleanly after non-atomic Fragment");
+        assert_eq!(parsed_exts.len(), 3);
+
+        // 3. RFC 6946 atomic fragment (offset=0, M=0, including non-zero Res bits 0x0006 per RFC 8200 §4.5)
+        //    followed by post-Fragment DstOpts (8B) -> TCP
+        let mut atomic = create_test_packet();
+        atomic[6] = IPV6_NEXT_FRAGMENT.into();
+        atomic.extend_from_slice(&[
+            IPV6_NEXT_DSTOPTS.into(),
+            0,
+            0x00,
+            0x06, // offset=0, Res=0b11 (ignored on receipt), M=0 (atomic)
+            0x00,
+            0x00,
+            0x12,
+            0x34,
+        ]);
+        atomic.extend_from_slice(&[IPV6_NEXT_TCP.into(), 0, 1, 4, 0, 0, 0, 0]); // post-Fragment DstOpts
+        atomic.extend_from_slice(b"tcp-hdr!");
+        let plen_atomic = (atomic.len() - 40) as u16;
+        atomic[4..6].copy_from_slice(&plen_atomic.to_be_bytes());
+
+        let (atomic_ext, atomic_payload) = Ipv6Header::from_bytes(&atomic).unwrap();
+        assert_eq!(atomic_ext.raw_extensions.len(), 16); // Fragment (8B) + DstOpts (8B)
+        assert_eq!(atomic_payload, b"tcp-hdr!");
+        assert!(!atomic_ext.is_fragmenting());
+        assert_eq!(atomic_ext.upper_protocol(), IpProto::TCP);
+        let atomic_info = atomic_ext
+            .fragment_info()
+            .expect("expected atomic fragment info");
+        assert!(atomic_info.is_atomic());
+        assert!(!atomic_info.is_fragmenting());
+        assert!(!atomic_info.is_first_fragment());
+        assert!(!atomic_info.is_last_fragment());
+        assert_eq!(atomic_info.unfrag_ext_len, 0);
+        assert_eq!(atomic_info.prev_next_hdr_offset, 6);
+        assert_eq!(atomic_info.identification, 0x1234);
+
+        // 4. Crafted double Fragment header: atomic Fragment (offset=0, M=0) -> non-atomic terminal
+        //    Fragment (offset=2, M=0, Next=TCP) must still be classified as fragmenting!
+        let mut double_frag = create_test_packet();
+        double_frag[6] = IPV6_NEXT_FRAGMENT.into();
+        double_frag.extend_from_slice(&[
+            IPV6_NEXT_FRAGMENT.into(),
+            0,
+            0x00,
+            0x00, // atomic outer Fragment
+            0x00,
+            0x00,
+            0xaa,
+            0xaa,
+        ]);
+        double_frag.extend_from_slice(&[
+            IPV6_NEXT_TCP.into(),
+            0,
+            0x00,
+            0x10, // offset=2 (16B), M=0 (non-atomic terminal Fragment)
+            0x00,
+            0x00,
+            0xbb,
+            0xbb,
+        ]);
+        double_frag.extend_from_slice(b"mid-body");
+        let plen_double = (double_frag.len() - 40) as u16;
+        double_frag[4..6].copy_from_slice(&plen_double.to_be_bytes());
+
+        let (double_ext, double_payload) = Ipv6Header::from_bytes(&double_frag).unwrap();
+        assert_eq!(double_ext.raw_extensions.len(), 16);
+        assert_eq!(double_payload, b"mid-body");
+        assert!(double_ext.is_fragmenting());
+        let double_info = double_ext
+            .fragment_info()
+            .expect("expected non-atomic fragment info");
+        assert!(double_info.is_fragmenting());
+        assert!(!double_info.is_atomic());
+        assert!(!double_info.is_first_fragment());
+        assert!(double_info.is_last_fragment());
+        assert_eq!(double_info.unfrag_ext_len, 8);
+        assert_eq!(double_info.prev_next_hdr_offset, 40);
+        assert_eq!(
+            double_frag[double_info.prev_next_hdr_offset],
+            u8::from(IPV6_NEXT_FRAGMENT)
+        );
+        assert_eq!(double_info.next_header, IPV6_NEXT_TCP);
+        assert_eq!(double_info.fragment_offset, 2);
+        assert_eq!(double_info.byte_offset(), 16);
+        assert_eq!(double_info.identification, 0xbbbb);
+        let double_parsed_exts: Vec<_> = double_ext
+            .extensions()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("extensions iter should yield both Fragment headers and stop");
+        assert_eq!(double_parsed_exts.len(), 2);
     }
 }
